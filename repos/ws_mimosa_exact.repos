@@ -14,4 +14,4 @@ repositories:
   src/mimosa:
     type: git
     url: git@github.com:ntnu-arl/mimosa.git
-    version: 9df689e01a36f3d138158ed49a8d51c255551d4d
+    version: 7eb85c62f7447f0e9922c7d87eab8539a737f9ca

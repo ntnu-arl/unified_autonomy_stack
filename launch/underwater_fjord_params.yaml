@@ -1,0 +1,173 @@
+logs_directory: /tmp/mimosa/
+map_frame: mimosa_map
+navigation_frame: mimosa_navigation
+body_frame: mimosa_body
+
+imu:
+  manager:
+    log_level: warn
+    ts_offset: 0
+    max_buffer_duration: 4
+    pose_init_wait_secs: 1
+    interpolation_max_ts_diff: 1 #s
+    extrapolation_max_ts_diff: 0.15 #s
+    acc_scale_factor: 1 # Scales the accelerometer measurement. Default is 1, which means no scaling. Livox typically reports acc in g, so we need to scale it to m/s^2
+  preintegration:
+    acc_noise_density: 1.86e-02 # [ m / s^2 / sqrt(Hz) ] Alphasense, from underwater-datasets calibrations/*/imu0_alphasense_noise.yaml
+    acc_bias_random_walk: 4.33e-03 # [ m / s^3 / sqrt(Hz) ]
+    gyro_noise_density: 5.87e-04 # [ rad / s / sqrt(Hz) ]
+    gyro_bias_random_walk: 2.866e-03 # [ rad / s^2 / sqrt(Hz) ]
+    integration_sigma: 0 # Unclear what this is. Set to 0 for now.
+    use_2nd_order_coriolis: false
+    use_estimated_gravity: false
+    gravity_magnitude: 9.82145996
+    gravity_aligned_initialization: false
+
+graph:
+  manager:
+    log_level: warn
+    max_measurement_latency: 0.25 # seconds # measurements that are older than this (wrt the latest state in the lag) will be discarded. Should be approximately half the lag time.
+    smoother:
+      lag: 0.5 # seconds
+      wildfire_threshold: 0.001
+      relinearize_threshold_translation: 5.0e-3
+      relinearize_threshold_rotation: 1.75e-2
+      relinearize_threshold_velocity: 5.0e-2
+      relinearize_threshold_bias_acc: 1.0e-1
+      relinearize_threshold_bias_gyro: 1.0e-1
+      relinearize_threshold_gravity: 1.0e-2
+      relinearize_skip: 1
+      enable_relinearization: true
+      evaluate_nonlinear_error: false
+      factorization: CHOLESKY
+      cache_linearized_factors: true
+      enable_detailed_results: false
+      enable_partial_relinearization_check: true
+      initial_position_sigma: 1.0e-6
+      initial_rotation_yaw_sigma_deg: 1.0e-6
+      initial_rotation_pitch_roll_sigma_deg: 1.0e-6 # 10.0 # if gravity_aligned_initialization is true, then this should be set to 10.0
+      initial_velocity_sigma: 1.0e-6
+      initial_bias_acc_sigma: 1.0e-1
+      initial_bias_gyro_sigma: 1.0e-5
+      initial_gravity_sigma: 5.0e-2
+      additional_update_iterations: 5 # An update does 1 single GN step. Hence 5 updates means a maximum of 5 GN steps.
+
+
+lidar:
+  sensor_frame: mimosa_lidar
+  T_B_S: [-0.06605, -0.01878, 0.034, 0.707, 0.00, -0.707, 0.00] # x, y, z, x, y, z, w
+  T_B_OdometryLoggerFrame: [0, 0, 0, 0, 0, 0, 1] # x, y, z, x, y, z, w
+  manager:
+    log_level: warn
+    enabled: false
+    use_to_init: false
+    initial_skip: 2 # number of initial pointclouds to drop
+    transpose_pointcloud: true # Transpose the pointcloud to have height correspond to the number of rings and width correspond to the number of points per ring
+    organize_pointcloud_by_ring: false # Only needed if the pointcloud is not already provided in a row major order by ring (Currently only required for Hesai JT128)
+    ts_offset: 0
+    range_min: 0.35
+    range_max: 100
+    intensity_min: 0
+    intensity_max: 1.0e+10
+    ns_max: 1e8 # nanoseconds (used to clip out points that are after the end of the regular scan). A value of 1e8 means that any points that are more than 100ms after the start of the scan will be clipped out.
+    create_full_res_pointcloud: false
+    full_res_pointcloud_publish_rate_divisor: 2
+    use_reflectivity_as_intensity: false
+    scale_intensity_by_sq_range: false
+    near_range_correction: true # Currently requires minimum range of 2m
+  geometric:
+    log_level: warn
+    enabled: true
+    point_skip_divisor: 4 # keep if point.index_in_ring % point_skip_divisor == 0
+    ring_skip_divisor: 1  # keep if point.ring % ring_skip_divisor == 0
+    map_keyframe_trans_thresh: 1
+    map_keyframe_rot_thresh_deg: 10
+    initial_clouds_to_force_map_update: 1 # number of initial pointclouds to force map update regardless of movement. This is useful in case of lidars with non repeating scan patterns to ensure good initial map coverage.
+    lru_horizon: 1000
+    neighbor_voxel_mode: 19
+    scan_to_map:
+      source_voxel_grid_filter_leaf_size: 1
+      source_voxel_grid_min_dist_in_voxel: 0.2
+      target_ivox_map_leaf_size: 1
+      target_ivox_map_min_dist_in_voxel: 0.2
+      num_corres_points: 5
+      max_corres_distance: 1
+      plane_validity_distance: 0.07
+      lidar_point_noise_std_dev: 0.07
+      use_huber: true
+      huber_threshold: 1.345
+      reg_4_dof: false
+      project_on_degneneracy: false
+      degen_thresh_trans: 40 # 0.01 # m
+      degen_thresh_rot: 0 # 0.03 # 0.05 # deg
+  photometric:
+    log_level: warn
+    enabled: false
+    destagger: false
+    visualize: false
+    range_min: 0.5 # Needed to avoid division by zero
+    range_max: 30
+    static_mask_path: ""
+    erosion_buffer: 10
+    patch_size: 5
+    margin_size: 10
+    intensity_scale: 0.25
+    intensity_gamma: 1
+    remove_lines: true
+    filter_brightness: true
+    gaussian_blur: true
+    gaussian_blur_size: 3
+    gradient_threshold: 10
+    max_dist_from_mean: 3
+    max_dist_from_plane: 0.5
+    num_features_detect: 60
+    keyframe_num_features_min: 15
+    consecutive_frame_num_features_detect: 10
+    nma_radius: 11
+    occlusion_range_diff_threshold: 0.2
+    max_feature_life_time: 1000
+    high_pass_fir: [-0.00122687, -0.00152587,  0.0009631,   0.00382838,  0.00071422, -0.00765637, -0.00681285,  0.01015542,  0.01944999, -0.00536835, -0.03792929, -0.01565801,  0.05816374,  0.07138264, -0.07402277, -0.30572514,  0.5802669,  -0.30572514, -0.07402277,  0.07138264,  0.05816374, -0.01565801, -0.03792929, -0.00536835,  0.01944999,  0.01015542, -0.00681285, -0.00765637,  0.00071422,  0.00382838,  0.0009631,  -0.00152587, -0.00122687]
+    low_pass_fir: [-0.0013038,  -0.00117813, -0.00102349, -0.00051396,  0.000759,    0.00322145, 0.00724004,  0.01304552,  0.02066957,  0.02990645,  0.04030759,  0.0512121, 0.06181081,  0.07123596,  0.07866427,  0.08341891,  0.08505541,  0.08341891, 0.07866427,  0.07123596,  0.06181081,  0.0512121,   0.04030759,  0.02990645, 0.02066957,  0.01304552,  0.00724004,  0.00322145,  0.000759,   -0.00051396, -0.00102349, -0.00117813, -0.0013038, ]
+    brightness_window_size: [41, 7]
+    rotate_patch_to_align_with_gradient: false
+    edgelet_patch_offsets: [[-2, -2], [-1, -2], [0, -2], [1, -2], [2, -2], [-2, -1], [-1, -1], [0, -1], [1, -1], [2, -1], [-2, 0], [-1, 0], [0, 0], [1, 0], [2, 0], [-2, 1], [-1, 1], [0, 1], [1, 1], [2, 1], [-2, 2], [-1, 2], [0, 2], [1, 2], [2, 2]]
+    use_robust_cost_function: false
+    robust_cost_function: huber
+    robust_cost_function_parameter: 1.345
+    error_scale: 1
+    sigma: 0.25
+    max_error: 0.5075
+
+radar:
+  sensor_frame: mimosa_radar
+  # T_B_S: [0.080, -0.034, 0.016, 0.000, 0.259, 0.000, 0.966] # x, y, z, x, y, z, w
+  T_B_S: [0.07717380907196035, -0.0479741168664902, 0.006770362043579366, 0.01761050968654745, 0.25032180256367187, -0.017699746191127304, 0.9679631109162291] # x, y, z, x, y, z, w # Estimated from RIG
+  manager:
+    log_level: warn
+    use_to_init: false
+    enabled: false
+    initial_skip: 2 # number of initial pointclouds to drop
+    ts_offset: 0
+    is_exposure_compensated: false # If false, then the timestamp will be shifted by frame_ms/2
+    range_min: 0.1
+    range_max: 16
+    threshold_azimuth_deg: 60
+    threshold_elevation_deg: 60
+    filter_min_db: 5
+    frame_ms: 18.5
+    noise_sigma: 0.037527767
+
+odometry:
+  sensor_frame: mimosa_odometry
+  T_B_S: [0, 0, 0, 0, 0, 0, 1] # x, y, z, x, y, z, w
+  manager:
+    log_level: warn
+    enabled: true
+    use_to_init: true
+    initial_skip: 2 # number of initial messages to drop
+    ts_offset: 0
+    d_opt_thresh: 1
+    sigma_rot_deg: 0.1 # fixed sigmas, used only when use_msg_covariance is false
+    sigma_trans_m: 0.001
+    use_msg_covariance: true # factor noise from the message twist covariance (MIMOSA dev/underwater)
+    cov_inflation: 1.0 # scale k on the std dev
