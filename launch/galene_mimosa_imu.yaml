@@ -1,0 +1,11 @@
+# MIMOSA on galene: VectorNav VN-100 IMU noise instead of the Alphasense values of underwater_fjord_params.yaml (2026-12-05).
+# Same values as launch/sonar_replay/tuning/t1_vn100_noise.yaml, used in every galene replay since entry 51: measured from still
+# starts of pool26/27/32 (gyro 4.4e-5 rad/s/sqrt(Hz), acc ~1.0e-3 m/s^2/sqrt(Hz)) x 3 for thruster vibration. The base params
+# have 5.87e-4 / 1.86e-2 (13x / 18x the measured). interpolation_max_ts_diff 3 s tolerates VectorNav gaps (pool26 had a 2.3 s hole).
+# Loaded last by run_live_planner_galene.sh (extra_params of underwater_fjord.launch / mimosa_sonar.launch).
+imu:
+  manager:
+    interpolation_max_ts_diff: 3.0 # s
+  preintegration:
+    acc_noise_density: 3.0e-3 # m/s^2/sqrt(Hz)
+    gyro_noise_density: 1.3e-4 # rad/s/sqrt(Hz)

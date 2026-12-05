@@ -2,4 +2,4 @@ repositories:
   src/uw_rl_nav:
     type: git
     url: git@github.com:ntnu-arl/uw_rl_nav.git
-    version: main
+    version: uas-arch

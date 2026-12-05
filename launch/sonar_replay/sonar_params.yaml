@@ -1,0 +1,98 @@
+# MIMOSA sonar manager (dev/underwater, mimosa::sonar::Manager) for galene's Water Linked Sonar 3D-15.
+# Loaded after ../underwater_fjord_params.yaml (IMU + ReAqROVIO odometry, as live on galene). Starting values (2026-11-24).
+# Body frame = VectorNav (imu_link_ned: x forward, y right, z down). Sonar = galene robot.launch imu_to_sonar_tf:
+# 0.3 m forward, 0.05 m up, roll 180 deg (sonar cloud x forward, y left, z up). T_B_S: x, y, z, qx, qy, qz, qw.
+sonar:
+  sensor_frame: mimosa_sonar
+  T_B_S: [0.3, 0.0, -0.05, 1.0, 0.0, 0.0, 0.0]
+  # read by the sonar's lidar::Geometric (NodeHandle ~sonar); must match the top-level values (checked at start-up)
+  logs_directory: /tmp/mimosa/sonar/ # must exist; separate from the lidar's so the two lidar_geometric.log do not clash
+  map_frame: mimosa_map
+  body_frame: mimosa_body
+  manager:
+    log_level: info
+    enabled: true
+    use_to_init: false # the graph is initialised by the odometry manager
+    initial_skip: 0
+    ts_offset: 0.0 # header stamp = driver receive time (bag - header ~2 ms); ping latency unknown
+    range_min: 0.6 # thrusters, tether, near field
+    range_max: 10.0 # pool walls clean to 10-12 m; beyond: far walls and multipath (entry 38, 47)
+    exclude_range_min: 0.0 # off: the "fixed ~2 m cluster" of entry 47 is the water-surface echo (surface filter below)
+    exclude_range_max: 0.0
+    intensity_min: 0.0 # the driver cloud has no intensity field (x, y, z, range)
+    min_points: 50
+    warmup_pings: 0 # first N pings only build the map (no factors); see tuning/sonar_only_depth_warm_t1.yaml
+    # water-surface filter (2026-11-24): pool32 top-of-fan arc at ~2.1 m, elevation ~18 deg = 0.68 m above the sonar,
+    # matches the depth from /mavros/imu/static_pressure (~0.72 m with 101325 Pa)
+    surface_filter: true
+    surface_margin: 0.2 # m below the surface also dropped (elevation smearing, waves)
+    surface_pressure: 101325.0 # Pa; not measured on site
+    water_density: 1000.0 # fresh-water pool
+    pressure_to_sonar_dz: 0.0 # sonar depth minus pressure-sensor depth; not measured
+    pressure_max_age: 0.5 # s
+    # ghost filter (2026-11-25): multipath ghost walls behind the real walls. Coarse first hit per 6 x 13.33 deg cell
+    # (15 x 3 cells over the 90 x 40 deg fan, centred on 0): keep points <= the cell's 10th-percentile range + 0.5 m.
+    # Height bands so that an object at one height cannot remove a wall behind it at another (deeper sites).
+    # Offline on pool32 20-200 s: points behind the side walls 7.7 % -> 0.8 % (whole columns: 0.3 %) (entry 54)
+    ghost_filter: true
+    ghost_cell_azimuth: 6.0 # deg
+    ghost_cell_elevation: 13.33 # deg, 0 = whole azimuth column
+    ghost_margin: 0.5 # m
+    ghost_percentile: 10.0 # %
+    ghost_min_cell_points: 3
+  lidar:
+    sensor_frame: mimosa_sonar
+    T_B_S: [0.3, 0.0, -0.05, 1.0, 0.0, 0.0, 0.0]
+    geometric:
+      log_level: info
+      enabled: true
+      point_skip_divisor: 1 # ~9.7k points per ping before filtering; the voxel grid downsamples
+      ring_skip_divisor: 1 # unused for sonar
+      map_keyframe_trans_thresh: 0.3 # m
+      map_keyframe_rot_thresh_deg: 10
+      initial_clouds_to_force_map_update: 5
+      lru_horizon: 1000
+      neighbor_voxel_mode: 7
+      scan_to_map:
+        source_voxel_grid_filter_leaf_size: 0.2
+        source_voxel_grid_min_dist_in_voxel: 0.05
+        target_ivox_map_leaf_size: 0.2
+        target_ivox_map_min_dist_in_voxel: 0.05
+        num_corres_points: 5
+        max_corres_distance: 0.5
+        plane_validity_distance: 0.15 # default 0.04-0.07 would reject walls (fan bowing ~6 % of range)
+        lidar_point_noise_std_dev: 0.2 # m per point; with the calibration below (2026-12-03); 0.08 before, 0.5 m best as a single value (entry 63)
+        use_huber: true
+        huber_threshold: 1.345
+        reg_4_dof: true # roll/pitch from the IMU
+        project_on_degneneracy: false
+        degen_thresh_trans: 40
+        degen_thresh_rot: 0
+        # Per-direction information from the re-associated cost curvature + point-count cap (2026-12-03, TODO C):
+        # pool32 sonar + DVL ties the 0.5 m single value, safer where geometry and point counts vary.
+        curvature_calibration: true
+        curvature_step_trans: 0.2 # m
+        curvature_step_rot_deg: 1.0 # deg
+        curvature_ratio_min: 0.0
+        curvature_ratio_max: 0.5
+        information_max_points: 500
+
+# MIMOSA pressure manager (dev/underwater, mimosa::pressure::Manager, 2026-11-25): depth from /mavros/imu/static_pressure (20 Hz,
+# 10 Pa steps = 1 mm, ~3 mm noise hovering; matches ReAqROVIO's height to ~1 cm on pool32) as a height factor. Off here; switched on
+# by the tuning files that use it (tuning/sonar_only_depth_warm_t1.yaml and its variants).
+pressure:
+  sensor_frame: mimosa_pressure
+  T_B_S: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] # only the translation is used (sensor position in the body); not measured
+  manager:
+    log_level: info
+    enabled: false
+    use_to_init: false # must be false
+    initial_skip: 0
+    ts_offset: 0.0
+    rate: 5.0 # Hz, each factor is a state
+    sigma: 0.03 # m
+    use_huber: true
+    huber_threshold: 1.345
+    water_density: 1000.0 # fresh-water pool; sea ~1025
+    gravity: 9.81
+    max_anchor_gap: 0.25 # s

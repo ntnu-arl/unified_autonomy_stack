@@ -20,6 +20,10 @@
 #      /sonar/freespace to the planner), SONAR_CLIP (free-ray wall clip window in beams, default 6; 0 = old behaviour that cleared walls, pool30),
 #      SONAR_SURFACE (1 = default, 2026-11-30: start sonar_surface_filter.py, which drops the water-surface echoes using the autopilot pressure;
 #      the planner and sonar_freespace.py then read /sonar/points_nosurface; 0 = raw driver cloud as before).
+#      MIMOSA_SONAR=1 (2026-12-05): the sonar also goes into MIMOSA (sonar::Manager, with ReAqROVIO; no DVL, no pressure factor):
+#      launch/sonar_replay/mimosa_sonar.launch + sonar_live_galene.yaml (0.5 m point noise). Starts the sonar driver in any map mode
+#      (acoustics OFF until the bridge's --sonar-on or rosservice call /sonar3d_driver/set_acoustics_enabled true, once submerged).
+#      MIMOSA always loads launch/galene_mimosa_imu.yaml (VectorNav IMU noise, 2026-12-05).
 #      SIDE_STEREO=1 (2026-11-20): also run RAFT-Stereo on the port and starboard Blackfly pairs (needs the 6-camera T1,
 #      launch/galene_robot_6cam.launch): clouds /stereo_ps/points2, /stereo_sb/points2 (frames cam_ps_rect, cam_sb_rect); with FREESPACE=1
 #      they also publish on /stereo/freespace. Default 0 (front pair only).
@@ -80,6 +84,8 @@ if [ "$CBF" = "1" ]; then
   REC_EXTRA="$REC_EXTRA /cbf/cmd_vel_nominal /cbf/cmd_acc_nominal /cbf/cmd_acc_safe /cbf/odom /cbf/setpoint_preview /cbf_pc_selector/output_pc /composite_cbf/input_viz /composite_cbf/output_viz"
 fi
 MIMOSA_DELAY=${MIMOSA_DELAY:-10}
+MIMOSA_SONAR=${MIMOSA_SONAR:-0}
+SONAR_DRIVER=${SONAR_DRIVER:-1}
 LIMIT=${LIMIT:-1800}
 PLANNER=${PLANNER:-1}
 if [ "$PLANNER" = 0 ] && { [ "$MAP_SOURCE" = sonar ] || [ "$FREESPACE" = 1 ] || [ "$SIDE_STEREO" = 1 ]; }; then
@@ -114,7 +120,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 # --- sonar driver (sonar mode, SONAR_DRIVER=1): always on THIS master (pool31: a driver left on a replaced master never answered) ---
-if [ "$MAP_SOURCE" = "sonar" ] && [ "$SONAR_DRIVER" = "1" ]; then
+if { [ "$MAP_SOURCE" = "sonar" ] || [ "$MIMOSA_SONAR" = "1" ]; } && [ "$SONAR_DRIVER" = "1" ]; then
   echo "$NODES" | grep -qx /sonar3d_driver && log "WARNING: a /sonar3d_driver is already running: it is replaced by this script's driver"
   log "starting sonar driver (frame sonar_planner)"
   ( eval "$ROBOT_ENV"; exec roslaunch acoustic_sensors sonar3d_cpp.launch frame_id:=sonar_planner ) > "$RUN/sonar_driver.log" 2>&1 &
@@ -138,9 +144,9 @@ if [ -n "$SILENT" ]; then read -r -p "some inputs are silent (see above). Contin
 echo "side stereo: $SIDE_STEREO (free space: ${SIDE_FS:-off})" >> "$RUN/info.txt"
 if [ "$PLANNER" = 1 ]; then
   { echo "map source: $MAP_SOURCE"; echo "depth config: $DEPTH_CONFIG"; echo "planner args: $PLANNER_ARGS"; echo "limit: $LIMIT s"
-    echo "cbf: $CBF (tau $CBF_TAU s, dry $CBF_DRY)"; } >> "$RUN/info.txt"
+    echo "cbf: $CBF (tau $CBF_TAU s, dry $CBF_DRY)"; echo "mimosa sonar: $MIMOSA_SONAR"; } >> "$RUN/info.txt"
 else
-  { echo "PLANNER=0: estimators only"; echo "limit: $LIMIT s"; } >> "$RUN/info.txt"
+  { echo "PLANNER=0: estimators only"; echo "limit: $LIMIT s"; echo "mimosa sonar: $MIMOSA_SONAR"; } >> "$RUN/info.txt"
 fi
 
 ( sleep "$LIMIT"; log "WATCHDOG: $LIMIT s reached"; kill -TERM $$ ) & WD=$!
@@ -151,7 +157,15 @@ log "starting rovio"
 log "keep the robot still: MIMOSA starts in $MIMOSA_DELAY s"
 sleep "$MIMOSA_DELAY"
 rosparam get /rovio > "$RUN/rovio_params.yaml" 2>&1
-( source "$UAS/env.sh"; export ROS_HOSTNAME=galene; exec roslaunch "$UAS/launch/underwater_fjord.launch" imu_topic:=/vectornav_driver_node/imu/data ) > "$RUN/mimosa.log" 2>&1 &
+if [ "$MIMOSA_SONAR" = "1" ]; then
+  mkdir -p /tmp/mimosa/sonar   # the sonar manager's logs_directory must exist
+  log "MIMOSA with sonar (mimosa_sonar.launch, 0.5 m point noise)"
+  ( source "$UAS/env.sh"; export ROS_HOSTNAME=galene; exec roslaunch "$UAS/launch/sonar_replay/mimosa_sonar.launch" imu_topic:=/vectornav_driver_node/imu/data \
+      live_params:="$UAS/launch/sonar_replay/sonar_live_galene.yaml" extra_params:="$UAS/launch/galene_mimosa_imu.yaml" ) > "$RUN/mimosa.log" 2>&1 &
+else
+  ( source "$UAS/env.sh"; export ROS_HOSTNAME=galene; exec roslaunch "$UAS/launch/underwater_fjord.launch" imu_topic:=/vectornav_driver_node/imu/data \
+      extra_params:="$UAS/launch/galene_mimosa_imu.yaml" ) > "$RUN/mimosa.log" 2>&1 &
+fi
 if [ "$PLANNER" = 1 ]; then
   ( eval "$RAFT_ENV"; exec roslaunch raft_stereo_ros stereo_depth_live.launch config:="$DEPTH_CONFIG" ) > "$RUN/node.log" 2>&1 &
   if [ "$SIDE_STEREO" = "1" ]; then

@@ -1,0 +1,23 @@
+# MIMOSA radar manager used for the DVL (option C, 2026-11-27): Water Linked A50 beams as Doppler targets
+# (radar::DopplerHessianFactor), fed by scripts/replay/dvl_to_radar.py (/dvl/radar_cloud). Loaded after sonar_params.yaml.
+# Enabled by mimosa_sonar.launch use_dvl:=true (default off). Beam geometry and sign: see the adapter (entry 61).
+radar:
+  sensor_frame: mimosa_dvl
+  # DVL in the body frame (VectorNav imu_link_ned: x forward, y right, z down): x, y, z, qx, qy, qz, qw.
+  # From galene's ReAqROVIO config (rovioUWdev cfg/galene/rovio_rcm_online.info: qSM identity, MrMS 0.21, 0, 0.12);
+  # not measured by us. Check: scripts check_dvl_velocity.py (DVL vs ReAqROVIO body velocity).
+  T_B_S: [0.21, 0.0, 0.12, 0.0, 0.0, 0.0, 1.0]
+  manager:
+    log_level: info
+    enabled: false # mimosa_sonar.launch use_dvl
+    use_to_init: false
+    initial_skip: 0
+    ts_offset: 0.0 # header stamp = time_of_validity (ping centre, DVL clock)
+    is_exposure_compensated: true # stamp already at the ping centre
+    range_min: 0.01 # only the bearing is used; position = beam direction * distance
+    range_max: 100.0
+    threshold_azimuth_deg: 180.0
+    threshold_elevation_deg: 90.0 # beams at 67.5 deg elevation; the default 60 would drop all of them
+    filter_min_db: 0.0 # the adapter sets intensity 100
+    frame_ms: 20.0 # window for the mean gyro rate (lever-arm term)
+    noise_sigma: 0.02 # m/s per beam; pool32 fit residual 3-5 mm/s (beam 0: 12); start conservative, sweep later

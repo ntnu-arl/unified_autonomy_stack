@@ -1,0 +1,39 @@
+<launch>
+  <!-- MIMOSA with IMU + ReAqROVIO odometry + sonar (mimosa::sonar::Manager, dev/underwater), for galene bag replays (2026-11-24).
+       Same base params as live on galene (underwater_fjord.launch with the VectorNav IMU), plus sonar_params.yaml.
+       Used by scripts/replay/replay_sonar_pool32.sh. -->
+  <arg name="imu_topic" default="/vectornav_driver_node/imu/data" />
+  <arg name="odometry_topic" default="/rovio/odometry" />
+  <arg name="sonar_topic" default="/sonar3d_driver/range_image/points" />
+  <arg name="pressure_topic" default="/mavros/imu/static_pressure" /> <!-- autopilot external pressure, 20 Hz -->
+  <arg name="use_sonar" default="true" />
+  <arg name="sonar_range_max" default="10.0" />
+  <arg name="use_dvl" default="false" /> <!-- DVL beams through the radar manager (dvl_params.yaml); needs scripts/replay/dvl_to_radar.py -->
+  <arg name="dvl_cloud_topic" default="/dvl/radar_cloud" />
+  <arg name="logs_directory" default="/tmp/mimosa/" /> <!-- with trailing slash; <logs_directory>sonar/ must exist -->
+  <arg name="live_params" default="" /> <!-- optional YAML loaded after sonar/dvl params, e.g. sonar_live_galene.yaml (live run) -->
+  <arg name="extra_params" default="" /> <!-- optional YAML loaded last (tuning variants), e.g. /launch/sonar_replay/tuning/t1.yaml -->
+
+  <node pkg="mimosa" type="mimosa_node" name="mimosa_node" output="screen" clear_params="true">
+    <remap from="/mimosa_node/imu/manager/imu_in" to="$(arg imu_topic)" />
+    <remap from="/mimosa_node/odometry/manager/odometry_in" to="$(arg odometry_topic)" />
+    <remap from="/mimosa_node/sonar/manager/sonar_in" to="$(arg sonar_topic)" />
+    <remap from="/mimosa_node/sonar/manager/pressure_in" to="$(arg pressure_topic)" />
+    <remap from="/mimosa_node/pressure/manager/pressure_in" to="$(arg pressure_topic)" />
+    <remap from="/mimosa_node/radar/manager/radar_in" to="$(arg dvl_cloud_topic)" />
+
+    <rosparam file="$(dirname)/../underwater_fjord_params.yaml"/>
+    <!-- LiDAR intrinsics are parsed even when the LiDAR manager is disabled -->
+    <rosparam file="$(find mimosa)/config/os_dummy.json" command="load" ns="lidar/sensor"/>
+    <rosparam file="$(dirname)/sonar_params.yaml"/>
+    <rosparam file="$(dirname)/dvl_params.yaml"/>
+
+    <param name="logs_directory" value="$(arg logs_directory)" />
+    <param name="sonar/logs_directory" value="$(arg logs_directory)sonar/" />
+    <param name="sonar/manager/enabled" value="$(arg use_sonar)" />
+    <param name="sonar/manager/range_max" value="$(arg sonar_range_max)" />
+    <param name="radar/manager/enabled" value="$(arg use_dvl)" />
+    <rosparam if="$(eval live_params != '')" file="$(arg live_params)" />
+    <rosparam if="$(eval extra_params != '')" file="$(arg extra_params)" />
+  </node>
+</launch>

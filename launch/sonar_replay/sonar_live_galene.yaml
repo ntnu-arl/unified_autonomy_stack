@@ -1,0 +1,10 @@
+# Live sonar in MIMOSA on galene (run_live_planner_galene.sh MIMOSA_SONAR=1, 2026-12-05), loaded after sonar_params.yaml:
+# the plain 0.5 m sonar point noise (best single value, entry 63) instead of 0.2 m + curvature calibration (written, not yet compared).
+# Pressure factor and DVL stay off (sonar_params.yaml / mimosa_sonar.launch use_dvl:=false): the sonar runs with ReAqROVIO.
+sonar:
+  lidar:
+    geometric:
+      scan_to_map:
+        lidar_point_noise_std_dev: 0.5 # m
+        curvature_calibration: false
+        information_max_points: 0
