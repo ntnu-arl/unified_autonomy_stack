@@ -130,3 +130,11 @@ target "ros2_heli_sim" {
   }
   network = "host"
 }
+
+// Jetson-only (TensorRT live depth node); not in the default group. Build on the Orin: docker buildx bake ros1_stereo_depth
+target "ros1_stereo_depth" {
+  context    = "."
+  dockerfile = "Dockerfile.ros1_stereo_depth"
+  tags       = ["${REGISTRY}:ros1_stereo_depth"]
+  network = "host"
+}

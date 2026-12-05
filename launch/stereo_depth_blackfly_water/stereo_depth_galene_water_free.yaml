@@ -1,0 +1,33 @@
+# = stereo_depth_galene_water.yaml + the free-space cloud on /stereo/freespace (connect with gbplanner_galene.launch freespace_in:=/stereo/freespace), 2026-11-16, entry 39.
+# = stereo_depth_blackfly/stereo_depth_galene_blackfly_4m.yaml with the water-side rectification (scripts/stereo/galene_water_rectification.py), 2026-11-16.
+# = stereo_depth_galene_blackfly.yaml with z_max 3.0 -> 4.0 m (for gbplanner_config_galene_v2.yaml). 2026-11-12.
+# Parameters of stereo_depth_node (loaded under ~). Defaults match the offline script make_raft_cloud_bag.py.
+left_topic: /cam_front_left/cam_front_left     # front Blackfly pair (cfg/galene cam0 = left)
+right_topic: /cam_front_right/cam_front_right
+output_topic: /stereo/points2
+frame_id: cam_front_left                     # cloud frame = left camera, stamp = left image stamp
+left_yaml: /home/agx/galene_ws/uas/launch/stereo_depth_blackfly_water/left.yaml   # water-side rectification (entry 38)
+right_yaml: /home/agx/galene_ws/uas/launch/stereo_depth_blackfly_water/right.yaml
+engine_path: /home/agx/galene_ws/uas/src/raft_stereo_ros/models/raft_realtime_540x720.engine   # built on the target with export/build_engine.sh
+max_rate_hz: 5.0
+max_sync_ms: 25.0
+# filter (offline script values; the paper gives none)
+conf_thr: 0.5
+z_min: 0.3 # was 0.5 (offline-script default); 0.3 so the RL depth image sees walls at 0.3-0.5 m (pool25 hit a wall that read as free, 2026-11-19). Planner map keeps its own z_min 0.5 (gbplanner_galene.launch)
+z_max: 4.0 # was 3.0
+decimate: 1
+# warm start (Ariel Explores): previous cloud moved with the TF pose change, hidden points removed.
+# OFF by default: with the pretrained realtime weights it is worse than a cold start (REAQROVIO_INTEGRATION.md entry 17).
+warm_start: false
+pose_fixed_frame: mimosa_map                # any fixed frame in which the camera frame has a TF chain
+pose_timeout: 0.05
+max_gap_s: 1.0
+max_trans_m: 0.5
+max_rot_deg: 20.0
+hpr_window: 5
+hpr_tol: 0.05
+# free-space cloud: fake points at freespace_range along the rays of pixels the network says are far (disparity ~0, or confident and z >= z_max)
+freespace_topic: /stereo/freespace
+freespace_range: 3.4        # > Voxblox max_ray_length_m (2.5) + truncation_distance (0.8): rays are cleared up to 2.5 m
+freespace_decimate: 8       # every 8th pixel (0.2 m voxels at 2.5 m ~ 37 px)
+freespace_low_conf: false   # low-confidence holes (textureless walls) are NOT cleared

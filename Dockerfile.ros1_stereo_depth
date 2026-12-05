@@ -1,0 +1,39 @@
+# Live RAFT-Stereo depth node (raft_stereo_ros): ROS 1 Noetic + CUDA + TensorRT, built to run on the Jetson Orin.
+# Not part of the default bake group (the base image is Jetson-specific). Build on the Orin:
+#   docker buildx bake ros1_stereo_depth --allow=network.host
+# BASE_IMAGE must match the JetPack/L4T release of the Orin (Ubuntu 20.04 based, for Noetic). Default is a guess for
+# JetPack 5.1 / TensorRT 8.5; the node needs TensorRT >= 8.5 (enqueueV3, tensor-name API). Check: cat /etc/nv_tegra_release
+ARG BASE_IMAGE=nvcr.io/nvidia/l4t-tensorrt:r8.5.2.2-devel
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV ROS_DISTRO=noetic
+
+# Only for a plain CUDA base (laptop tests): install TensorRT from NVIDIA's apt repo. Empty on Jetson, where the base ships it. Example:
+#   --build-arg BASE_IMAGE=nvidia/cuda:12.9.1-devel-ubuntu20.04 --build-arg TENSORRT_APT="libnvinfer-dev libnvinfer-bin"
+ARG TENSORRT_APT=""
+RUN if [ -n "$TENSORRT_APT" ]; then apt-get update && apt-get install -y $TENSORRT_APT && rm -rf /var/lib/apt/lists/*; fi
+
+RUN apt-get update && apt-get install -y curl gnupg2 lsb-release ca-certificates \
+    && curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o /usr/share/keyrings/ros-archive-keyring.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros/ubuntu $(lsb_release -cs) main" \
+       > /etc/apt/sources.list.d/ros1.list \
+    && apt-get update && apt-get install -y \
+    ros-noetic-ros-base \
+    ros-noetic-cv-bridge \
+    ros-noetic-message-filters \
+    ros-noetic-tf2-ros \
+    ros-noetic-tf2-eigen \
+    ros-noetic-sensor-msgs \
+    python3-catkin-tools \
+    python3-osrf-pycommon \
+    libopencv-dev \
+    libeigen3-dev \
+    libyaml-cpp-dev \
+    build-essential cmake git vim htop \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY ./entrypoint.sh /
+RUN chmod +x /entrypoint.sh
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["bash"]

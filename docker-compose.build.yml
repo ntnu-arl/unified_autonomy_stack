@@ -156,11 +156,19 @@ services:
       - *robot-bringup-volume
       - ./workspaces/ws_mimosa:/workspace
 
+  # --- Live RAFT-Stereo depth node (raft_stereo_ros, TensorRT; build on the Orin) ---
+  build_stereo_depth:
+    <<: [*catkin-build-template]
+    image: unified_autonomy:ros1_stereo_depth
+    runtime: nvidia
+    volumes:
+      - ./workspaces/ws_stereo_depth:/workspace
+
   # --- ReAqROVIO ---
   build_reaqrovio:
     <<: [*catkin-build-template]
     image: unified_autonomy:ros1_base
-    command: catkin build -DCMAKE_BUILD_TYPE=Release -DROVIO_NCAM=2 -DROVIO_NMAXFEATURE=25
+    command: catkin build -DCMAKE_BUILD_TYPE=Release -DROVIO_NCAM=${ROVIO_NCAM:-2} -DROVIO_NMAXFEATURE=25
     volumes:
       - ./workspaces/ws_reaqrovio:/workspace
 

@@ -1,0 +1,205 @@
+<launch>
+  <!-- Galene (no docker): Voxblox + GBPlanner on the stereo cloud of stereo_depth_node (front Blackfly pair).
+       Based on launch/gbplanner_underwater/gbplanner_underwater.launch (MIMOSA mode) and galene's gbplanner/launch/ariel/ariel_gbplanner_offline.launch.
+       Odometry: /msf_core/odometry (MIMOSA + VN100 through MSF). Cloud placed with MIMOSA's TF (mimosa_map -> mimosa_body) and the static
+       mimosa_body -> cam_front_left below. Needs: ReAqROVIO (rovio_rcm.launch), MIMOSA (gravity-aligned), MSF (msf_galene.launch), the depth node.
+       Configs next to this file are galene's gbplanner/config/ariel with the changes marked "galene:" in the comments.
+       Differences from the docker version: planner_control_interface node is gbplanner_pci_rmf_ros_node (arg use_pci, off by default: not needed for
+       planner queries), no behavior_tree_path param (galene's gbplanner node does not take it; its source hardcodes /home/mihir/..., missing on galene). -->
+  <arg name="use_sim_time" default="true"/>
+  <param name="use_sim_time" value="$(arg use_sim_time)"/>
+  <arg name="use_pci" default="false"/>
+
+  <!-- defaults = v2 (2026-11-30); the v1 configs gave 0-vertex graphs on galene's planner (entry 33) -->
+  <arg name="gbplanner_config_file" default="$(dirname)/gbplanner_config_galene_v2.yaml"/>
+  <arg name="voxblox_config_file" default="$(dirname)/voxblox_config_v2.yaml"/>
+  <arg name="pci_file" default="$(dirname)/planner_control_interface_config.yaml"/>
+  <arg name="odometry_topic" default="/msf_core/odometry"/>
+  <arg name="cloud_in" default="/stereo/points2"/>
+  <!-- free-space cloud from the depth node (freespace_topic, e.g. /stereo/freespace): rays to these points are only cleared in Voxblox
+       (needs use_freespace_pointcloud: True, set in the voxblox configs). Empty = not connected (as before). 2026-11-16, entry 39. -->
+  <arg name="freespace_in" default=""/>
+  <arg name="z_min" default="0.5"/> <!-- = min_ray_length_m of voxblox_config -->
+  <arg name="z_max" default="3.0"/> <!-- = max_ray_length_m -->
+  <arg name="behavior_tree_path" default=""/> <!-- laptop gbplanner_ros only, e.g. /workspace/src/robot_bringup/config/ros1/bt_xml/main_tree.xml -->
+
+  <!-- world = MIMOSA's map (as upstream). mimosa_body = VectorNav IMU. mimosa_body -> cam_front_left = T_imu_cam0 from cfg/galene
+       rovio_rcm_online.info (Camera0: MrMC = camera position in the IMU frame, qCM converted with the convention checked in
+       scripts/stereo/galene_cfg_to_camera_info.py): camera x -> IMU y, camera y -> IMU z, camera z -> IMU x. x y z qx qy qz qw.
+       Approximate (a ROVIO .info file, not a Kalibr calibration); the ~2 deg rectification rotation is ignored. -->
+  <!-- world = mimosa_map (identity), linked as world -> mimosa_navigation (MIMOSA publishes mimosa_navigation -> mimosa_map, identity, and
+       mimosa_navigation has no parent). Was "mimosa_map -> world": on the live robot robot.launch also publishes "map -> world", so world had two
+       parents and lookups failed intermittently (entry 38). Now every frame has one parent: map -> world -> mimosa_navigation -> mimosa_map
+       -> mimosa_body -> cam / sonar; in bag replays (no robot.launch) world is the root. Node name kept. -->
+  <node pkg="tf" type="static_transform_publisher" name="tf_mimosa_map_world" args="0 0 0 0 0 0 world mimosa_navigation 10"/>
+  <!-- cam_frame / cam_tf: defaults = the Blackfly front-left camera above. For the laptop's mclab_1 Alphasense clouds (cross test, planner
+       on identical inputs) use cam_frame:=cam1_sensor_frame and the T_imu_cam1 of gbplanner_underwater.launch:
+       cam_tf:="0.0482375 -0.0617646 -0.0098251 0.5012988 0.5016256 0.4989077 0.4981590" -->
+  <arg name="cam_frame" default="cam_front_left"/>
+  <arg name="cam_tf" default="0.30 -0.06417618 0.025 0.5 0.5 0.5 0.5"/>
+  <!-- body_frame: the frame the camera (and sonar) hang on. mimosa_body (default) = map built with MIMOSA's pose (world -> mimosa_map -> mimosa_body).
+       imu = map built with ReAqROVIO's pose (rovio's TF world -> imu; the cam_tf above IS rovio's T_imu_cam0), use with odometry_topic:=/rovio/odometry.
+       2026-11-15: MIMOSA's height swung -0.44..+1.22 m in 150 s on the 09-26 bags (ReAqROVIO -0.41..+0.09, barometer-aided) and the mapped floor
+       under the robot followed it (corr 0.94, slope 1.06): ghost floor layers. ReAqROVIO's world is also the autopilot's frame (/relay -> EKF). -->
+  <arg name="body_frame" default="mimosa_body"/>
+  <node pkg="tf" type="static_transform_publisher" name="tf_body_cam"
+        args="$(arg cam_tf) $(arg body_frame) $(arg cam_frame) 10"/>
+
+  <!-- Drop far/near stereo points before Voxblox (false matches carve false free space). -->
+  <node pkg="nodelet" type="nodelet" name="stereo_nodelet_manager" args="manager" output="screen"/>
+  <!-- surface_z (map frame, m): drop stereo points above it (water-surface reflections: the camera sees the floor mirrored in the surface and
+       stereo puts it above the water; pool5 2026-11-16, entry 38). Empty = off. z = 0 is where MIMOSA started (robot on the pool floor). -->
+  <arg name="surface_z" default=""/>
+  <arg name="surface_frame" default="world"/>
+  <node pkg="nodelet" type="nodelet" name="stereo_range_filter" args="load pcl/PassThrough stereo_nodelet_manager" output="screen">
+    <remap from="~input" to="$(arg cloud_in)"/>
+    <remap from="~output" to="/stereo/points2_filtered" if="$(eval surface_z == '')"/>
+    <remap from="~output" to="/stereo/points2_range" unless="$(eval surface_z == '')"/>
+    <param name="filter_field_name" value="z"/>
+    <param name="filter_limit_min" value="$(arg z_min)"/>
+    <param name="filter_limit_max" value="$(arg z_max)"/>
+    <param name="filter_limit_negative" value="false"/>
+    <param name="keep_organized" value="false"/>
+  </node>
+  <!-- filters in surface_frame (z up), output back in the camera frame so Voxblox still ray-casts from the camera -->
+  <node unless="$(eval surface_z == '')" pkg="nodelet" type="nodelet" name="stereo_surface_filter" args="load pcl/PassThrough stereo_nodelet_manager" output="screen">
+    <remap from="~input" to="/stereo/points2_range"/>
+    <remap from="~output" to="/stereo/points2_filtered"/>
+    <param name="input_frame" value="$(arg surface_frame)"/>
+    <param name="output_frame" value="$(arg cam_frame)"/>
+    <param name="filter_field_name" value="z"/>
+    <param name="filter_limit_min" value="-1000.0"/>
+    <param name="filter_limit_max" value="$(arg surface_z)"/>
+    <param name="filter_limit_negative" value="false"/>
+    <param name="keep_organized" value="false"/>
+  </node>
+
+  <!-- Optional side stereo (2026-11-20): side_stereo:=true adds the port/starboard RAFT clouds (stereo_depth_pair.launch, run_live_planner_galene.sh
+       SIDE_STEREO=1) to the planner's map, through the same range filter (+ surface filter) into /stereo/points2_filtered, like the sonar.
+       Not in the exploration gain (front camera only). Cloud frames = rectified left eyes; TFs body_frame -> cam_{ps,sb}_rect from
+       scripts/stereo/galene_water_rectification.py ("TF imu -> rectified left", cfg/galene extrinsics incl. the rectification rotation):
+       starboard left eye = cam2 (/cam_sb_left), port left eye = cam4 (/cam_ps_right: topic names swapped). -->
+  <arg name="side_stereo" default="false"/>
+  <arg name="ps_tf" default="-0.11300 -0.15000 0.02500 0.710482 0.005902 0.008919 0.703634"/>
+  <arg name="sb_tf" default="0.01500 0.15000 0.02500 -0.002754 0.706801 0.707407 0.000131"/>
+  <group if="$(arg side_stereo)">
+    <node pkg="tf" type="static_transform_publisher" name="tf_body_cam_ps" args="$(arg ps_tf) $(arg body_frame) cam_ps_rect 10"/>
+    <node pkg="tf" type="static_transform_publisher" name="tf_body_cam_sb" args="$(arg sb_tf) $(arg body_frame) cam_sb_rect 10"/>
+    <node pkg="nodelet" type="nodelet" name="ps_range_filter" args="load pcl/PassThrough stereo_nodelet_manager" output="screen">
+      <remap from="~input" to="/stereo_ps/points2"/>
+      <remap from="~output" to="/stereo/points2_filtered" if="$(eval surface_z == '')"/>
+      <remap from="~output" to="/stereo_ps/points2_range" unless="$(eval surface_z == '')"/>
+      <param name="filter_field_name" value="z"/>
+      <param name="filter_limit_min" value="$(arg z_min)"/>
+      <param name="filter_limit_max" value="$(arg z_max)"/>
+      <param name="filter_limit_negative" value="false"/>
+      <param name="keep_organized" value="false"/>
+    </node>
+    <node unless="$(eval surface_z == '')" pkg="nodelet" type="nodelet" name="ps_surface_filter" args="load pcl/PassThrough stereo_nodelet_manager" output="screen">
+      <remap from="~input" to="/stereo_ps/points2_range"/>
+      <remap from="~output" to="/stereo/points2_filtered"/>
+      <param name="input_frame" value="$(arg surface_frame)"/>
+      <param name="output_frame" value="cam_ps_rect"/>
+      <param name="filter_field_name" value="z"/>
+      <param name="filter_limit_min" value="-1000.0"/>
+      <param name="filter_limit_max" value="$(arg surface_z)"/>
+      <param name="filter_limit_negative" value="false"/>
+      <param name="keep_organized" value="false"/>
+    </node>
+    <node pkg="nodelet" type="nodelet" name="sb_range_filter" args="load pcl/PassThrough stereo_nodelet_manager" output="screen">
+      <remap from="~input" to="/stereo_sb/points2"/>
+      <remap from="~output" to="/stereo/points2_filtered" if="$(eval surface_z == '')"/>
+      <remap from="~output" to="/stereo_sb/points2_range" unless="$(eval surface_z == '')"/>
+      <param name="filter_field_name" value="z"/>
+      <param name="filter_limit_min" value="$(arg z_min)"/>
+      <param name="filter_limit_max" value="$(arg z_max)"/>
+      <param name="filter_limit_negative" value="false"/>
+      <param name="keep_organized" value="false"/>
+    </node>
+    <node unless="$(eval surface_z == '')" pkg="nodelet" type="nodelet" name="sb_surface_filter" args="load pcl/PassThrough stereo_nodelet_manager" output="screen">
+      <remap from="~input" to="/stereo_sb/points2_range"/>
+      <remap from="~output" to="/stereo/points2_filtered"/>
+      <param name="input_frame" value="$(arg surface_frame)"/>
+      <param name="output_frame" value="cam_sb_rect"/>
+      <param name="filter_field_name" value="z"/>
+      <param name="filter_limit_min" value="-1000.0"/>
+      <param name="filter_limit_max" value="$(arg surface_z)"/>
+      <param name="filter_limit_negative" value="false"/>
+      <param name="keep_organized" value="false"/>
+    </node>
+  </group>
+
+  <!-- Optional sonar input (Water Linked Sonar 3D-15, acoustic_sensors sonar3d_driver): use_sonar:=true adds the sonar clouds to the planner's
+       Voxblox map (free space + obstacles). Its range-filtered cloud is published into the SAME topic as the stereo filter output
+       (/stereo/points2_filtered, the planner input); Voxblox places each cloud with its own frame_id, so both land in one map.
+       Not in the planner's exploration gain (SensorParams has only Cam). The 09-26 bags have no sonar data.
+       Sonar cloud: x forward, z up, field "range" (driver), frame "sonar" on galene (acoustic_sensors.launch sonar_frame_id).
+       TF, sonar_tf_mode:
+         own   = publish mimosa_body -> sonar_frame with sonar_tf (x y z yaw pitch roll; default = galene robot.launch imu_to_sonar_tf:
+                 0.3 m fwd, 0.05 m up, roll 180 deg). For bag replays / the sim (sim: set sonar_frame, sonar_tf, sonar_cloud to the sim's).
+         robot = robot.launch already publishes imu -> sonar: only connect the trees with mimosa_body -> imu (identity), so "sonar" does not
+                 get two parents. Assumes galene's "imu" frame = the VectorNav = mimosa_body (x fwd, z down); not confirmed.
+         none  = no sonar TF from here (the sim replay: the sim's bag has the sonar TF; scripts/sim/sim_sonar_adapter.py). -->
+  <arg name="use_sonar" default="false"/>
+  <arg name="sonar_cloud" default="/sonar3d_driver/range_image/points"/>
+  <arg name="sonar_frame" default="sonar"/>
+  <arg name="sonar_tf_mode" default="own"/>
+  <arg name="sonar_tf" default="0.3 0.0 -0.05 0 0 3.14159"/>
+  <arg name="sonar_robot_imu_frame" default="imu"/>
+  <arg name="sonar_filter_field" default="range"/> <!-- the driver's per-point range; use x (or z) for a cloud without it -->
+  <arg name="sonar_r_min" default="0.3"/>
+  <arg name="sonar_r_max" default="4.0"/>  <!-- = max_ray_length_m of voxblox_config_v2 -->
+  <!-- sonar_z_min / sonar_z_max (map frame, m; both or neither): keep only sonar points in this height band. The 3D-15 smears echoes over its
+       whole 40 deg vertical fan: in the pool (2026-11-16 session) ~15 % of the points were above the surface and ~9 % below the floor (entry 38).
+       Empty = off. z = 0 is where MIMOSA started (robot resting on the pool floor). With the live robot (robot.launch publishes imu -> "sonar"),
+       start the sonar driver with frame_id:=sonar_planner and pass sonar_frame:=sonar_planner (own mode) so "sonar" does not get two parents. -->
+  <arg name="sonar_z_min" default=""/>
+  <arg name="sonar_z_max" default=""/>
+  <group if="$(arg use_sonar)">
+    <node if="$(eval sonar_tf_mode == 'own')" pkg="tf" type="static_transform_publisher" name="tf_body_sonar"
+          args="$(arg sonar_tf) $(arg body_frame) $(arg sonar_frame) 10"/>
+    <!-- with body_frame:=imu on the live robot use sonar_tf_mode:=none: robot.launch's imu -> sonar already hangs on rovio's imu -->
+    <node if="$(eval sonar_tf_mode == 'robot')" pkg="tf" type="static_transform_publisher" name="tf_body_robot_imu"
+          args="0 0 0 0 0 0 $(arg body_frame) $(arg sonar_robot_imu_frame) 10"/>
+    <node pkg="nodelet" type="nodelet" name="sonar_range_filter" args="load pcl/PassThrough stereo_nodelet_manager" output="screen">
+      <remap from="~input" to="$(arg sonar_cloud)"/>
+      <remap from="~output" to="/stereo/points2_filtered" if="$(eval sonar_z_min == '')"/>
+      <remap from="~output" to="/sonar/points_range" unless="$(eval sonar_z_min == '')"/>
+      <param name="filter_field_name" value="$(arg sonar_filter_field)"/>
+      <param name="filter_limit_min" value="$(arg sonar_r_min)"/>
+      <param name="filter_limit_max" value="$(arg sonar_r_max)"/>
+      <param name="filter_limit_negative" value="false"/>
+      <param name="keep_organized" value="false"/>
+    </node>
+    <!-- height band in surface_frame (z up), output back in the sonar frame so Voxblox still ray-casts from the sonar -->
+    <node unless="$(eval sonar_z_min == '')" pkg="nodelet" type="nodelet" name="sonar_height_filter" args="load pcl/PassThrough stereo_nodelet_manager" output="screen">
+      <remap from="~input" to="/sonar/points_range"/>
+      <remap from="~output" to="/stereo/points2_filtered"/>
+      <param name="input_frame" value="$(arg surface_frame)"/>
+      <param name="output_frame" value="$(arg sonar_frame)"/>
+      <param name="filter_field_name" value="z"/>
+      <param name="filter_limit_min" value="$(arg sonar_z_min)"/>
+      <param name="filter_limit_max" value="$(arg sonar_z_max)"/>
+      <param name="filter_limit_negative" value="false"/>
+      <param name="keep_organized" value="false"/>
+    </node>
+  </group>
+
+  <node pkg="gbplanner" type="gbplanner_node" name="gbplanner_node" output="screen">
+    <remap from="odometry" to="$(arg odometry_topic)"/>
+    <remap from="/pointcloud" to="/stereo/points2_filtered"/>
+    <remap if="$(eval freespace_in != '')" from="/freespace_pointcloud" to="$(arg freespace_in)"/>  <!-- Voxblox subscribes on the global nh -->
+    <rosparam command="load" file="$(arg gbplanner_config_file)"/>
+    <rosparam command="load" file="$(arg voxblox_config_file)"/>
+    <!-- The laptop planner (gbplanner_ros) needs the behaviour tree path; galene's gbplanner3 hardcodes it. Empty = not set (galene). -->
+    <param if="$(eval behavior_tree_path != '')" name="behavior_tree_path" value="$(arg behavior_tree_path)"/>
+  </node>
+
+  <node if="$(arg use_pci)" pkg="gbplanner_pci_rmf" type="gbplanner_pci_rmf_ros_node" name="gbplanner_pci_rmf_ros_node" output="screen">
+    <remap from="command/trajectory" to="/ariel/command/trajectory"/>
+    <remap from="planner_server" to="gbplanner"/>
+    <remap from="planner_homing_server" to="gbplanner/homing"/>
+    <remap from="odometry" to="$(arg odometry_topic)"/>
+    <rosparam command="load" file="$(arg pci_file)"/>
+  </node>
+</launch>

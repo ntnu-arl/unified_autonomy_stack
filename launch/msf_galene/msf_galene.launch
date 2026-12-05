@@ -1,0 +1,18 @@
+<launch>
+  <!-- Galene (no docker): MSF pose_sensor fusing MIMOSA's pose (/mimosa_node/graph/transform) with the VectorNav VN100 IMU.
+       Copy of launch/msf_underwater/msf_underwater.launch with the VN100 topic, and the yaml next to this file instead of /launch.
+       Output: /msf_core/odometry in mimosa_map. Start it AFTER MIMOSA publishes graph/transform (otherwise MSF initialises without a measurement). -->
+  <arg name="imu_topic" default="/vectornav_driver_node/imu/data"/>
+  <arg name="use_sim_time" default="true"/>
+  <param name="use_sim_time" value="$(arg use_sim_time)"/>
+
+  <node name="rmf_obelix_pose_sensor" pkg="msf_updates" type="pose_sensor" respawn="true" output="screen">
+    <remap from="msf_updates/transform_input" to="/mimosa_node/graph/transform"/>
+    <remap from="msf_core/imu_state_input" to="$(arg imu_topic)"/>
+    <rosparam file="$(dirname)/msf_galene.yaml"/>
+    <param name="capability_group" value="Core"/>
+  </node>
+
+  <node name="rmf_obelix_pose_sensor_initialize_service" pkg="rosservice" type="rosservice"
+        args="call --wait rmf_obelix_pose_sensor/pose_sensor/initialize_msf_scale 1.0"/>
+</launch>

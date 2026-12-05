@@ -1,0 +1,5 @@
+repositories:
+  src/raft_stereo_ros:
+    type: git
+    url: git@github.com:ntnu-arl/raft_stereo_ros.git
+    version: dev/underwater_tensorrt

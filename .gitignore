@@ -3,3 +3,5 @@ workspaces/
 docker-compose.build_images.yml
 data/
 logs/
+__pycache__/
+*.pyc

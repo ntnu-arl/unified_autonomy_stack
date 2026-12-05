@@ -5,6 +5,13 @@
   <arg name="filter_config" default="$(find rovio)/cfg/rcm_equirefrac/rovio_rcm_online.info"/>
   <arg name="camera0_config" default="$(find rovio)/cfg/rcm_equirefrac/cam0.yaml"/>
   <arg name="camera1_config" default="$(find rovio)/cfg/rcm_equirefrac/cam1.yaml"/>
+  <!-- Number of cameras; must equal the ROVIO_NCAM the node was built with. With 4, ReAqROVIO's
+       cam2/cam3 read the Alphasense cam3/cam4 (as in upstream rovio_rcm.launch). -->
+  <arg name="ncam" default="2"/>
+  <arg name="camera2_config" default="$(find rovio)/cfg/rcm_equirefrac/cam3.yaml"/>
+  <arg name="camera3_config" default="$(find rovio)/cfg/rcm_equirefrac/cam4.yaml"/>
+  <arg name="cam2_topic" default="/alphasense_driver_ros/cam3"/>
+  <arg name="cam3_topic" default="/alphasense_driver_ros/cam4"/>
   <arg name="refractive_index" default="1.33"/> <!-- 1.0 in air, 1.33 in water -->
   <arg name="clahe_clip_limit" default="3.2"/>
   <arg name="img_gamma" default="1.0"/>
@@ -18,6 +25,8 @@
     <param name="filter_config" value="$(arg filter_config)"/>
     <param name="camera0_config" value="$(arg camera0_config)"/>
     <param name="camera1_config" value="$(arg camera1_config)"/>
+    <param name="camera2_config" value="$(arg camera2_config)" if="$(eval arg('ncam') >= 3)"/>
+    <param name="camera3_config" value="$(arg camera3_config)" if="$(eval arg('ncam') >= 4)"/>
     <param name="clahe_grid_size" value="8"/>
     <param name="clahe_clip_limit" value="$(arg clahe_clip_limit)"/>
     <param name="img_gamma" value="$(arg img_gamma)"/>
@@ -27,6 +36,8 @@
     <remap from="imu0" to="$(arg imu_topic)"/>
     <remap from="cam0/image_raw" to="$(arg cam0_topic)"/>
     <remap from="cam1/image_raw" to="$(arg cam1_topic)"/>
+    <remap from="cam2/image_raw" to="$(arg cam2_topic)" if="$(eval arg('ncam') >= 3)"/>
+    <remap from="cam3/image_raw" to="$(arg cam3_topic)" if="$(eval arg('ncam') >= 4)"/>
   </node>
 
   <!-- MIMOSA subscribes to /rovio/odometry directly (remap in underwater_fjord.launch). -->

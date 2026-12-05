@@ -1,0 +1,23 @@
+# Water-side rectification (scripts/stereo/galene_water_rectification.py): the node remaps with left_map.yml.gz; K/P = virtual pinhole.
+camera_matrix:
+  cols: 3
+  data: [466.0, 0.0, 360.0, 0.0, 466.0, 270.0, 0.0, 0.0, 1.0]
+  rows: 3
+camera_name: left
+devignette: [0.7824796229, 1.7294428535, 0.7]
+distortion_coefficients:
+  cols: 5
+  data: [0.0, 0.0, 0.0, 0.0, 0.0]
+  rows: 1
+distortion_model: plumb_bob
+image_height: 540
+image_width: 720
+projection_matrix:
+  cols: 4
+  data: [466.0, 0.0, 360.0, 0.0, 0.0, 466.0, 270.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+  rows: 3
+rectification_map: left_map.yml.gz
+rectification_matrix:
+  cols: 3
+  data: [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0]
+  rows: 3

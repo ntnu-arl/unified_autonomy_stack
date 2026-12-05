@@ -9,7 +9,7 @@
     <remap from="/mimosa_node/imu/manager/imu_in" to="$(arg imu_topic)" />
     <remap from="/mimosa_node/odometry/manager/odometry_in" to="$(arg odometry_topic)" />
 
-    <rosparam file="/launch/underwater_fjord_params.yaml"/>
+    <rosparam file="$(dirname)/underwater_fjord_params.yaml"/>
     <!-- LiDAR intrinsics are parsed even when the LiDAR manager is disabled -->
     <rosparam file="$(find mimosa)/config/os_dummy.json" command="load" ns="lidar/sensor"/>
   </node>

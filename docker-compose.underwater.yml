@@ -56,7 +56,52 @@ services:
   ros1_launch_reaqrovio:
     <<: [*ros1-launch-template]
     image: unified_autonomy:ros1_base
-    command: roslaunch /launch/reaqrovio_mimosa.launch
+    command: roslaunch /launch/reaqrovio_mimosa.launch ncam:=${ROVIO_NCAM:-2}
     volumes:
       - ./launch:/launch:ro
       - ./workspaces/ws_reaqrovio:/workspace
+
+  # --- Stereo depth check (TODO 8, stage A): stereo_image_proc on cam1 (left) / cam0 (right) -> /stereo/points2.
+  # Not part of the MIMOSA run; start it alone: docker compose -f docker-compose.underwater.yml --profile launch up ros1_launch_roscore ros1_launch_stereo_depth
+  ros1_launch_stereo_depth:
+    <<: [*ros1-launch-template]
+    image: unified_autonomy:ros1_base
+    command: >
+      bash -c "python3 /launch/stereo_depth/camera_info_pub.py
+      _left_topic:=/alphasense_driver_ros/cam1 _right_topic:=/alphasense_driver_ros/cam0
+      _left_yaml:=/launch/stereo_depth/left.yaml _right_yaml:=/launch/stereo_depth/right.yaml &
+      roslaunch /launch/stereo_depth.launch"
+    volumes:
+      - ./launch:/launch:ro
+
+  # --- Live RAFT-Stereo depth (TODO 8, raft_stereo_ros): TensorRT node on the Orin -> /stereo/points2 (replaces the offline RAFT clouds
+  # and ros1_launch_stereo_depth). Needs the engine in raft_stereo_ros/models (export/build_engine.sh) and TF from ReAqROVIO/MSF for the warm start.
+  ros1_launch_stereo_depth_live:
+    <<: [*ros1-launch-template]
+    image: unified_autonomy:ros1_stereo_depth
+    runtime: nvidia
+    command: roslaunch raft_stereo_ros stereo_depth_live.launch
+    volumes:
+      - ./launch:/launch:ro
+      - ./workspaces/ws_stereo_depth/src/raft_stereo_ros/models:/models:ro
+      - ./workspaces/ws_stereo_depth:/workspace
+
+  # --- Voxblox + GBPlanner on the stereo cloud (TODO 8, stage B). Needs ReAqROVIO and ros1_launch_stereo_depth running.
+  ros1_launch_gbplanner_underwater:
+    <<: [*ros1-launch-template]
+    image: unified_autonomy:ros1_gbplanner
+    command: roslaunch /launch/gbplanner_underwater/gbplanner_underwater.launch
+    volumes:
+      - ./launch:/launch:ro
+      - ./workspaces/robot_bringup:/workspace/src/robot_bringup:rw
+      - ./workspaces/ws_gbplanner:/workspace
+
+  # --- MSF fusing MIMOSA's pose with the Alphasense IMU -> /msf_core/odometry (what the planner reads, as upstream).
+  # Needs MIMOSA running with gravity_aligned_initialization: true.
+  ros1_launch_msf_underwater:
+    <<: [*ros1-launch-template]
+    image: unified_autonomy:ros1_base
+    command: roslaunch /launch/msf_underwater/msf_underwater.launch
+    volumes:
+      - ./launch:/launch:ro
+      - ./workspaces/ws_ethzasl_msf:/workspace

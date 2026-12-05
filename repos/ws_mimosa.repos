@@ -14,4 +14,4 @@ repositories:
   src/mimosa:
     type: git
     url: git@github.com:ntnu-arl/mimosa.git
-    version: reaqrovio-covariance
+    version: dev/underwater

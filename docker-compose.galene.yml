@@ -1,0 +1,58 @@
+# UAS composite CBF safety filter on galene (Orin, native ROS Noetic master on 11311). Same images, workspaces and bridge pattern as
+# docker-compose.robot.yml (ros2_launch_ros1_bridge, ros2_launch_cbf_pc_select, ros2_launch_composite_cbf); galene's own nodes stay native.
+# Galene side: scripts/galene/cbf_adapter.py (velocity <-> acceleration, cloud in body axes), started by run_live_planner_galene.sh CBF=1,
+# which also loads launch/cbf_galene/bridge_galene.yaml into the ROS 1 master and starts the launch services below.
+#
+# Images (once, on galene, needs internet):  docker buildx bake ros2_base ros2_cbf ros1-bridge-builder ros2_ros1_bridge
+# Workspaces (once):  docker compose -f docker-compose.galene.yml --profile build run --rm build_ros1_bridge
+#                     docker compose -f docker-compose.galene.yml --profile build run --rm build_cbf
+# Run (CBF=1 in run_live_planner_galene.sh does this):  docker compose -f docker-compose.galene.yml --profile launch up -d
+
+x-system-template: &system-template
+  working_dir: /workspace
+  network_mode: host
+  ipc: host
+  restart: "no"
+  stdin_open: true
+  tty: true
+  environment:
+    - ROS_MASTER_URI=${ROS_MASTER_URI:-http://localhost:11311}
+    - ROS_HOSTNAME=${ROS_HOSTNAME:-galene}
+    - ROS_DOMAIN_ID=${DOMAIN_ID:-0}
+    - DISABLE_ROS1_EOL_WARNINGS=1
+
+services:
+  # ==================== BUILD ====================
+  build_ros1_bridge:
+    <<: *system-template
+    image: unified_autonomy:ros1-bridge-builder
+    profiles: ["build"]
+    command: sh -c "cat /ws_ros1_bridge.tgz | tar xzf - -C /workspaces"
+    volumes:
+      - ./workspaces:/workspaces
+
+  build_cbf:
+    <<: *system-template
+    image: unified_autonomy:ros2_cbf
+    profiles: ["build"]
+    command: colcon build --symlink-install --packages-select cbf_pc_selector composite_cbf --cmake-args -DCMAKE_BUILD_TYPE=Release
+    volumes:
+      - ./workspaces/ws_cbf:/workspace
+
+  # ==================== LAUNCH ====================
+  ros2_launch_ros1_bridge:
+    <<: *system-template
+    image: unified_autonomy:ros2_ros1_bridge
+    profiles: ["launch"]
+    command: bash -c "ros2 run ros1_bridge parameter_bridge"
+    volumes:
+      - ./workspaces/ws_ros1_bridge:/workspace
+
+  ros2_launch_cbf_galene:
+    <<: *system-template
+    image: unified_autonomy:ros2_cbf
+    profiles: ["launch"]
+    command: bash -c "ros2 launch /launch/cbf_galene/cbf_galene.launch.py"
+    volumes:
+      - ./workspaces/ws_cbf:/workspace
+      - ./launch:/launch:ro

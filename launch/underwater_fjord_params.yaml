@@ -21,7 +21,7 @@ imu:
     use_2nd_order_coriolis: false
     use_estimated_gravity: false
     gravity_magnitude: 9.82145996
-    gravity_aligned_initialization: false
+    gravity_aligned_initialization: true # map z up; MSF (planner odometry) assumes gravity along +z
 
 graph:
   manager:
@@ -45,7 +45,7 @@ graph:
       enable_partial_relinearization_check: true
       initial_position_sigma: 1.0e-6
       initial_rotation_yaw_sigma_deg: 1.0e-6
-      initial_rotation_pitch_roll_sigma_deg: 1.0e-6 # 10.0 # if gravity_aligned_initialization is true, then this should be set to 10.0
+      initial_rotation_pitch_roll_sigma_deg: 10.0 # 1.0e-6 when gravity_aligned_initialization is false
       initial_velocity_sigma: 1.0e-6
       initial_bias_acc_sigma: 1.0e-1
       initial_bias_gyro_sigma: 1.0e-5

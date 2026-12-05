@@ -1,0 +1,31 @@
+run_mode: kReal
+trigger_mode: kManual
+robot_type: kAerial
+output_type: kTopic
+init_motion_enable: false
+planner_trigger_lead_time: 0.0
+smooth_heading_enable: false
+path_end_dist_thr: 0.2
+path_end_yaw_thr: 0.1
+path_progression_dist_thr: 0.6
+path_progression_yaw_thr: 0.5
+interpolate_traj: true
+interpolate_traj: false
+use_time_from_start: false
+init_motion:
+  z_takeoff: 1.2
+  z_drop: 0.5
+  x_forward: 1.7
+# init_motion:
+#   z_takeoff: 4.0
+#   z_drop: 2.3
+#   x_forward: 0.5
+
+# Group related parameters to be shared between nodes.
+RobotDynamics:
+  v_max: 0.5
+  v_init_max: 1.0
+  v_homing_max: 1.0
+  yaw_rate_max: 0.7 # 0.3
+  dt: 0.3
+  a_max: 2.0 # 0.5
