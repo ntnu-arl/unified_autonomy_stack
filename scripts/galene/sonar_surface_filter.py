@@ -16,7 +16,8 @@ Without a pressure message within pressure_max_age, or without the TF, a scan pa
 Params (~): input (/sonar3d_driver/range_image/points), output (/sonar/points_nosurface), pressure_in (/mavros/imu/static_pressure,
 sensor_msgs/FluidPressure, Pa), surface_frame (world), margin 0.2 m (as MIMOSA), surface_pressure 101325 Pa, water_density 1000 kg/m^3,
 pressure_to_sonar_dz 0.0 m (sonar height above the pressure sensor: positive = sonar shallower), pressure_max_age 0.5 s, tf_timeout 0.1 s, tf_max_age 0.5 s (the pose TF lags the sonar: if the transform at the
-scan time is not there yet, the latest one is used when it is at most this old; only the attitude is used).
+scan time is not there yet, the latest one is used when it is at most this old; only the attitude is used),
+drop_unfiltered false (true, run_live_planner_galene.sh CBF_SONAR=1: scans that cannot be filtered are dropped instead of passed on).
 Python 3.8 (galene).
 """
 import numpy as np
@@ -50,7 +51,7 @@ def main():
     P = {k: rospy.get_param("~" + k, v) for k, v in dict(
         input="/sonar3d_driver/range_image/points", output="/sonar/points_nosurface", pressure_in="/mavros/imu/static_pressure",
         surface_frame="world", margin=0.2, surface_pressure=101325.0, water_density=1000.0, pressure_to_sonar_dz=0.0,
-        pressure_max_age=0.5, tf_timeout=0.1, tf_max_age=0.5).items()}
+        pressure_max_age=0.5, tf_timeout=0.1, tf_max_age=0.5, drop_unfiltered=False).items()}
     tf_buf = tf2_ros.Buffer(rospy.Duration(30.0))
     tf2_ros.TransformListener(tf_buf)
     pub = rospy.Publisher(P["output"], PointCloud2, queue_size=2)
@@ -61,8 +62,11 @@ def main():
         last_p["p"], last_p["t"] = m.fluid_pressure, m.header.stamp
 
     def passthrough(msg, why):
-        rospy.logwarn_throttle(10.0, "sonar_surface_filter: %s: scan passed unfiltered" % why)
         stats["passed"] += 1
+        if P["drop_unfiltered"]:                     # CBF_SONAR: never let surface echoes reach the CBF
+            rospy.logwarn_throttle(10.0, "sonar_surface_filter: %s: scan DROPPED (drop_unfiltered)" % why)
+            return
+        rospy.logwarn_throttle(10.0, "sonar_surface_filter: %s: scan passed unfiltered" % why)
         pub.publish(msg)
 
     def on_cloud(msg):

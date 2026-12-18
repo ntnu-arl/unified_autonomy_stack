@@ -1,0 +1,21 @@
+# cbf_pc_selector on galene, stereo only (CBF=1). Clouds come from cbf_adapter.py already in cbf_body (FLU, origin at the IMU), so the sensor
+# frame is cbf_body itself (identity: tf2 returns it without any TF). Angles in cbf_body: azimuth atan2(y, x), elevation atan2(z, |xy|).
+# Untuned first values (2026-12-18).
+cbf_pc_selector:
+  ros__parameters:
+    frame_body: cbf_body
+    sensors:
+      0:  # front stereo (RAFT-Stereo, /stereo/points2_filtered via the adapter): Blackfly ~84 x 64 deg, depth config max 4 m
+        topic: /cbf/obstacles_in
+        frame: cbf_body
+        is_pointcloud: true
+        is_polar: true         # REQUIRED for point clouds: otherwise the selector projects with (unset) pinhole intrinsics -> NaN points
+        bins_w: 16
+        bins_h: 10
+        percentile: 20
+        min_per_bin: 20        # the adapter sends <= 30k points: ~190 per bin when the view is full
+        min_range: 0.3
+        max_range: 4.0
+        azimuth_range: [-50.0, 50.0]   # a little wider than the camera: the camera is 0.3 m ahead of the IMU (points outside are clamped to the edge bins)
+        elevation_range: [-40.0, 40.0]
+        nb_pts: 30000

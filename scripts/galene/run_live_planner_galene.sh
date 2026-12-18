@@ -31,6 +31,12 @@
 #      starts cbf_adapter.py (CBF_TAU, default 1.0 s; CBF_DRY=1: adapter previews only, never MAVROS) and the docker services of
 #      docker-compose.galene.yml (ros1_bridge + cbf_pc_selector + composite_cbf; stopped with the run). Start the bridge with --cbf.
 #      Needs docker access for this user and the images/workspaces built (docker-compose.galene.yml header). Stereo map only.
+#      CBF_Z_MODE=up|both|off (default up, 2026-12-18): cbf_adapter.py --z-mode; up = the filter may only raise the vertical command
+#      (braking at a wall it otherwise steers galene down).
+#      CBF_SONAR=1 (with CBF=1, 2026-12-18): the sonar is a second CBF obstacle sensor next to the stereo. Starts the sonar driver (acoustics
+#      OFF until the bridge's --sonar-on), sonar_surface_filter.py (the CBF only sees /sonar/points_nosurface, never the raw cloud) and the
+#      mimosa_body -> sonar_planner TF; cbf_adapter.py --sonar-cloud; selector config cbf_pc_selector_galene_sonar.yaml. If the sonar
+#      cloud stops for CBF_SONAR_TIMEOUT s (default 1.0) the adapter clears the sonar from the CBF (stereo only) until it comes back.
 # Outputs: ~/galene_ws/uas/runs/<run_name>/ (logs, out.bag); planner input cloud + poses in ~/ssd/rosbags/<run_name>_map_*.bag. Only processes started by this script are stopped (tagged LIVE_PLANNER_RUN);
 # robot.launch / MAVROS are never touched.
 . "$(dirname "$0")/galene_common.sh" 2>/dev/null || . "$(dirname "$0")/../galene/galene_common.sh" || exit 1
@@ -75,13 +81,16 @@ SIDE_STEREO=${SIDE_STEREO:-0}
 SIDE_FS=""; [ "$FREESPACE" = "1" ] && SIDE_FS=/stereo/freespace
 # side clouds go into the planner's map only with the stereo map (in sonar mode they are computed but, like the front cloud, not mapped)
 [ "$SIDE_STEREO" = "1" ] && [ "$MAP_SOURCE" != "sonar" ] && PLANNER_ARGS="$PLANNER_ARGS side_stereo:=true"
-CBF=${CBF:-0}; CBF_TAU=${CBF_TAU:-1.0}; CBF_DRY=${CBF_DRY:-0}
+CBF=${CBF:-0}; CBF_TAU=${CBF_TAU:-1.0}; CBF_Z_MODE=${CBF_Z_MODE:-up}; CBF_DRY=${CBF_DRY:-0}; CBF_SONAR=${CBF_SONAR:-0}; CBF_SONAR_TIMEOUT=${CBF_SONAR_TIMEOUT:-1.0}
+export CBF_SONAR   # read by docker-compose.galene.yml (selector config choice in cbf_galene.launch.py)
+[ "$CBF_SONAR" = "1" ] && [ "$CBF" != "1" ] && { echo "CBF_SONAR=1 needs CBF=1"; exit 1; }
 CBF_COMPOSE="docker compose -f $UAS/docker-compose.galene.yml --profile launch"
 if [ "$CBF" = "1" ]; then
-  [ "$MAP_SOURCE" = "sonar" ] && { echo "CBF=1 is for the stereo map only (the CBF reads the front stereo cloud)"; exit 1; }
+  [ "$MAP_SOURCE" = "sonar" ] && { echo "CBF=1 is for the stereo map only (in sonar mode /stereo/points2_filtered carries the sonar); use CBF_SONAR=1 for the sonar in the CBF"; exit 1; }
   docker image inspect unified_autonomy:ros2_cbf unified_autonomy:ros2_ros1_bridge >/dev/null 2>&1 \
     || { echo "CBF=1: docker images missing or no docker access (see docker-compose.galene.yml)"; exit 1; }
   REC_EXTRA="$REC_EXTRA /cbf/cmd_vel_nominal /cbf/cmd_acc_nominal /cbf/cmd_acc_safe /cbf/odom /cbf/setpoint_preview /cbf_pc_selector/output_pc /composite_cbf/input_viz /composite_cbf/output_viz"
+  [ "$CBF_SONAR" = "1" ] && REC_EXTRA="$REC_EXTRA /cbf/obstacles_sonar /sonar/points_nosurface"
 fi
 MIMOSA_DELAY=${MIMOSA_DELAY:-10}
 MIMOSA_SONAR=${MIMOSA_SONAR:-0}
@@ -120,7 +129,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 # --- sonar driver (sonar mode, SONAR_DRIVER=1): always on THIS master (pool31: a driver left on a replaced master never answered) ---
-if { [ "$MAP_SOURCE" = "sonar" ] || [ "$MIMOSA_SONAR" = "1" ]; } && [ "$SONAR_DRIVER" = "1" ]; then
+if { [ "$MAP_SOURCE" = "sonar" ] || [ "$MIMOSA_SONAR" = "1" ] || [ "$CBF_SONAR" = "1" ]; } && [ "$SONAR_DRIVER" = "1" ]; then
   echo "$NODES" | grep -qx /sonar3d_driver && log "WARNING: a /sonar3d_driver is already running: it is replaced by this script's driver"
   log "starting sonar driver (frame sonar_planner)"
   ( eval "$ROBOT_ENV"; exec roslaunch acoustic_sensors sonar3d_cpp.launch frame_id:=sonar_planner ) > "$RUN/sonar_driver.log" 2>&1 &
@@ -144,7 +153,7 @@ if [ -n "$SILENT" ]; then read -r -p "some inputs are silent (see above). Contin
 echo "side stereo: $SIDE_STEREO (free space: ${SIDE_FS:-off})" >> "$RUN/info.txt"
 if [ "$PLANNER" = 1 ]; then
   { echo "map source: $MAP_SOURCE"; echo "depth config: $DEPTH_CONFIG"; echo "planner args: $PLANNER_ARGS"; echo "limit: $LIMIT s"
-    echo "cbf: $CBF (tau $CBF_TAU s, dry $CBF_DRY)"; echo "mimosa sonar: $MIMOSA_SONAR"; } >> "$RUN/info.txt"
+    echo "cbf: $CBF (tau $CBF_TAU s, z $CBF_Z_MODE, dry $CBF_DRY, sonar $CBF_SONAR, sonar timeout $CBF_SONAR_TIMEOUT s)"; echo "mimosa sonar: $MIMOSA_SONAR"; } >> "$RUN/info.txt"
 else
   { echo "PLANNER=0: estimators only"; echo "limit: $LIMIT s"; echo "mimosa sonar: $MIMOSA_SONAR"; } >> "$RUN/info.txt"
 fi
@@ -180,9 +189,16 @@ if [ "$PLANNER" = 1 ]; then
     done
   fi
   ( eval "$ROBOT_ENV"; exec roslaunch "$GB/gbplanner_galene.launch" use_sim_time:=false $PLANNER_ARGS ) > "$RUN/planner.log" 2>&1 &
-  if [ "$MAP_SOURCE" = "sonar" ] && [ "$SONAR_SURFACE" = "1" ]; then
-    ( eval "$ROBOT_ENV"; exec python3 "$UAS/sonar_surface_filter.py" __name:=sonar_surface_filter ) > "$RUN/sonar_surface.log" 2>&1 &
+  if { [ "$MAP_SOURCE" = "sonar" ] && [ "$SONAR_SURFACE" = "1" ]; } || [ "$CBF_SONAR" = "1" ]; then
+    SURF_ARGS=""; [ "$CBF_SONAR" = "1" ] && SURF_ARGS="_drop_unfiltered:=true"   # the CBF must never see an unfiltered scan
+    ( eval "$ROBOT_ENV"; exec python3 "$UAS/sonar_surface_filter.py" __name:=sonar_surface_filter $SURF_ARGS ) > "$RUN/sonar_surface.log" 2>&1 &
     log "sonar_surface_filter started (/sonar/points_nosurface)"
+  fi
+  # CBF_SONAR in the stereo map mode: nothing else publishes the sonar TF (gbplanner_galene.launch does it only with use_sonar:=true);
+  # same transform as its sonar_tf default (galene robot.launch imu_to_sonar_tf)
+  if [ "$CBF_SONAR" = "1" ] && [ "$MAP_SOURCE" != "sonar" ]; then
+    ( eval "$ROBOT_ENV"; exec rosrun tf static_transform_publisher 0.3 0.0 -0.05 0 0 3.14159 mimosa_body sonar_planner 10 __name:=tf_body_sonar_cbf ) \
+      > "$RUN/tf_sonar_cbf.log" 2>&1 &
   fi
   if [ "$MAP_SOURCE" = "sonar" ] && [ "$SONAR_FREESPACE" = "1" ]; then
     ( eval "$ROBOT_ENV"; exec python3 "$UAS/sonar_freespace.py" __name:=sonar_freespace _input:="$SONAR_IN" _clip_window:="$SONAR_CLIP" _clip_margin:="$SONAR_CLIP_MARGIN" ) \
@@ -198,11 +214,12 @@ if [ "$PLANNER" = 1 ]; then
   fi
   if [ "$CBF" = "1" ]; then
     ( eval "$ROBOT_ENV"; rosparam load "$UAS/launch/cbf_galene/bridge_galene.yaml" )
-    CBF_ARGS="--tau $CBF_TAU"; [ "$CBF_DRY" = "1" ] && CBF_ARGS="$CBF_ARGS --dry-run"
+    CBF_ARGS="--tau $CBF_TAU --z-mode $CBF_Z_MODE"; [ "$CBF_DRY" = "1" ] && CBF_ARGS="$CBF_ARGS --dry-run"
+    [ "$CBF_SONAR" = "1" ] && CBF_ARGS="$CBF_ARGS --sonar-cloud /sonar/points_nosurface --sonar-timeout $CBF_SONAR_TIMEOUT"
     ( eval "$ROBOT_ENV"; exec python3 "$UAS/cbf_adapter.py" $CBF_ARGS ) > "$RUN/cbf_adapter.log" 2>&1 &
     $CBF_COMPOSE up -d ros2_launch_ros1_bridge ros2_launch_cbf_galene > "$RUN/cbf_docker.log" 2>&1 && CBF_STARTED=1
     ( exec $CBF_COMPOSE logs -f --no-color ) >> "$RUN/cbf_docker.log" 2>&1 &
-    [ "$CBF_STARTED" = "1" ] && log "CBF up: adapter (tau $CBF_TAU s$([ "$CBF_DRY" = "1" ] && echo ", DRY")), ros1_bridge, cbf_pc_selector, composite_cbf" \
+    [ "$CBF_STARTED" = "1" ] && log "CBF up: adapter (tau $CBF_TAU s$([ "$CBF_DRY" = "1" ] && echo ", DRY")$([ "$CBF_SONAR" = "1" ] && echo ", + sonar")), ros1_bridge, cbf_pc_selector, composite_cbf" \
       || log "CBF containers did NOT start (see cbf_docker.log)"
   fi
   sleep 8
@@ -231,7 +248,7 @@ TP=$(pgrep -f "lib/rovio/rovio_node|lib/mimosa/mimosa_node|lib/raft_stereo_ros/s
 top -b -d 1 -p "$TP" > "$RUN/top.log" 2>&1 &
 tegrastats --interval 1000 > "$RUN/tegrastats.log" 2>&1 &
 if [ "$PLANNER" = 1 ]; then
-  log "stack up. Now start the bridge in another terminal (python3 galene_planner_bridge.py --out runs/$1/bridge$([ "$CBF" = "1" ] && echo " --cbf")). Ctrl-C here stops the stack."
+  log "stack up. Now start the bridge in another terminal (python3 galene_planner_bridge.py --out runs/$1/bridge$([ "$CBF" = "1" ] && echo " --cbf")$([ "$CBF_SONAR" = "1" ] && echo " --sonar-on")). Ctrl-C here stops the stack."
 else
   log "estimators up, recording; Ctrl-C to stop"
 fi

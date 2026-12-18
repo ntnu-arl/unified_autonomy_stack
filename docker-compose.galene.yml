@@ -52,7 +52,7 @@ services:
     <<: *system-template
     image: unified_autonomy:ros2_cbf
     profiles: ["launch"]
-    command: bash -c "ros2 launch /launch/cbf_galene/cbf_galene.launch.py"
+    command: bash -c "CBF_SONAR=${CBF_SONAR:-0} ros2 launch /launch/cbf_galene/cbf_galene.launch.py"   # CBF_SONAR=1: stereo + sonar selector config
     volumes:
       - ./workspaces/ws_cbf:/workspace
       - ./launch:/launch:ro

@@ -9,10 +9,17 @@ autopilot's velocity loop, v_dot = (v_cmd - v) / tau:
            -> a_nom = (v_cmd - v_meas) / tau          -> /cbf/cmd_acc_nominal (Twist, -> ros1_bridge -> composite_cbf ~/cmd_in)
   safe     /cbf/cmd_acc_safe (Twist, composite_cbf ~/safe_cmd_twist, 50 Hz)
            -> v_out = v_meas + tau * a_safe, yaw rate passed through -> /mavros/setpoint_raw/local (FRAME_BODY_NED, velocity + yaw rate)
+           vertical (--z-mode, default up): the filter may raise the vertical command but never push it below the nominal one
+           (otherwise it escapes a wall it brakes at by diving: sim 2026-12-18)
   velocity /mavros/local_position/velocity_body (FLU, frame base_link) = v_meas, also sent as /cbf/odom (Odometry, twist = v_meas)
   obstacles /stereo/points2_filtered (camera frame) -> re-expressed in cbf_body (= autopilot body axes, FLU, origin at the IMU) -> /cbf/obstacles_in.
            cbf_pc_selector bins by azimuth atan2(y, x) and elevation, so the cloud must be in x-forward axes; the sensor frame given to the
            selector is cbf_body itself (identity, no TF needed on the ROS 2 side).
+  sonar    --sonar-cloud (CBF_SONAR=1: /sonar/points_nosurface, the surface-filtered Sonar 3D-15 cloud, frame sonar_planner) -> same
+           re-expression -> /cbf/obstacles_sonar, the selector's second sensor (it concatenates the latest binned points of each sensor).
+           If no sonar cloud arrives for --sonar-timeout (sonar dead, acoustics off, filter stopped) the adapter publishes ONE empty cloud
+           there: the selector then drops the sonar's old points (it keeps a sensor's last points forever otherwise, and composite_cbf's own
+           obstacle timeout never fires while the stereo keeps publishing). The sonar is used again as soon as clouds come back.
 
 Body frame: the cloud's TF chain ends in --imu-frame (mimosa_body = ReAqROVIO's IMU frame, x forward, y RIGHT, z DOWN: pool22 axis
 correlation of /rovio/odometry against velocity_body x +0.99, y -0.56, z -0.97), so cbf_body = imu frame with y and z flipped.
@@ -22,7 +29,7 @@ goes silent (all its stops) the adapter sends one zero setpoint and goes silent 
 zero, not filtered. Nominal messages with header.frame_id "dry_run" (bridge --dry-run --cbf), and everything with --dry-run here, go to
 /cbf/setpoint_preview instead of MAVROS.
 
-Usage (galene, robot master):  python3 cbf_adapter.py [--tau 1.0] [--dry-run]
+Usage (galene, robot master):  python3 cbf_adapter.py [--tau 1.0] [--sonar-cloud /sonar/points_nosurface] [--dry-run]
 """
 import argparse
 import threading
@@ -47,6 +54,15 @@ ap.add_argument("--out-rate", type=float, default=20.0, help="Hz: max rate of th
 ap.add_argument("--max-points", type=int, default=30000,
                 help="random subsample of the cloud before the ROS 1 -> ROS 2 bridge (clouds reach ~220k points; the selector keeps one "
                      "20th-percentile range per angular bin, so this barely changes its output); 0 = all")
+ap.add_argument("--sonar-cloud", default="",
+                help="second obstacle cloud (sonar, e.g. /sonar/points_nosurface; any frame with a TF to --imu-frame) -> /cbf/obstacles_sonar; "
+                     "empty = stereo only")
+ap.add_argument("--sonar-timeout", type=float, default=1.0,
+                help="s: no sonar cloud for this long = sonar dead: publish one empty /cbf/obstacles_sonar (clears it in the selector)")
+ap.add_argument("--z-mode", choices=["up", "both", "off"], default="up",
+                help="vertical filtering: up = the filter may only make the vertical command more UPWARD than the nominal (default: "
+                     "braking at a wall it otherwise steers galene down, 0.25-0.6 m in the sim, toward ledges/the bottom); "
+                     "both = as composite_cbf outputs; off = vertical nominal passed through unfiltered")
 ap.add_argument("--dry-run", action="store_true", help="never publish to MAVROS (only /cbf/setpoint_preview)")
 a = ap.parse_args(rospy.myargv()[1:])
 
@@ -57,13 +73,15 @@ R_FLU_FRD = np.diag([1.0, -1.0, -1.0]).astype(np.float32)    # imu (FRD) -> cbf_
 pub_odom = rospy.Publisher("/cbf/odom", Odometry, queue_size=10)
 pub_acc = rospy.Publisher("/cbf/cmd_acc_nominal", Twist, queue_size=10)
 pub_cloud = rospy.Publisher("/cbf/obstacles_in", PointCloud2, queue_size=2)
+pub_sonar = rospy.Publisher("/cbf/obstacles_sonar", PointCloud2, queue_size=2)
 pub_sp = rospy.Publisher("/mavros/setpoint_raw/local", PositionTarget, queue_size=10)
 pub_prev = rospy.Publisher("/cbf/setpoint_preview", PositionTarget, queue_size=10)
 
 tfb = tf2_ros.Buffer()
 tf2_ros.TransformListener(tfb)
 lock = threading.Lock()
-S = {"v": None, "v_t": 0.0, "cmd": None, "cmd_t": 0.0, "dry": False, "last_out": 0.0, "active": False, "tf": {}}
+S = {"v": None, "v_t": 0.0, "cmd": None, "cmd_t": 0.0, "dry": False, "last_out": 0.0, "active": False, "tf": {},
+     "sonar_t": 0.0, "sonar_live": False}
 
 
 def now():
@@ -123,6 +141,10 @@ def on_safe(m):
         send(0.0, 0.0, 0.0, 0.0, dry)
         return
     vo = v + a.tau * np.array([m.linear.x, m.linear.y, m.linear.z])
+    if a.z_mode == "up":                              # FLU: z up. Never more downward than the nominal asks
+        vo[2] = max(vo[2], vc[2])
+    elif a.z_mode == "off":
+        vo[2] = vc[2]
     send(vo[0], vo[1], vo[2], m.angular.z, dry)
 
 
@@ -136,6 +158,14 @@ def watchdog(_):
     if stale:
         send(0.0, 0.0, 0.0, 0.0, dry)                # one zero, then silent (like the bridge's own stop)
         rospy.loginfo("cbf_adapter: nominal command or velocity stale: sent zero, silent")
+    if a.sonar_cloud:
+        with lock:
+            dead = S["sonar_live"] and t - S["sonar_t"] > a.sonar_timeout
+            if dead:
+                S["sonar_live"] = False
+        if dead:
+            pub_sonar.publish(make_cloud(np.zeros((0, 3), np.float32), rospy.Time.now()))
+            rospy.logwarn("cbf_adapter: no sonar cloud for %.1f s: sent an empty sonar cloud (CBF on stereo only)" % a.sonar_timeout)
 
 
 def cloud_to_body(m):
@@ -168,24 +198,41 @@ def cloud_to_body(m):
     return (pts @ T[0].T + T[1]).astype(np.float32)
 
 
-def on_cloud(m):
-    pts = cloud_to_body(m)
-    if pts is None:
-        return
+def make_cloud(pts, stamp):
     o = PointCloud2()
-    o.header.stamp = m.header.stamp
+    o.header.stamp = stamp
     o.header.frame_id = a.body_frame
     o.height, o.width = 1, len(pts)
     o.fields = [PointField(k, 4 * i, PointField.FLOAT32, 1) for i, k in enumerate("xyz")]
     o.is_bigendian, o.point_step, o.row_step, o.is_dense = False, 12, 12 * len(pts), True
     o.data = pts.tobytes()
-    pub_cloud.publish(o)
+    return o
+
+
+def on_cloud(m):
+    pts = cloud_to_body(m)
+    if pts is not None:
+        pub_cloud.publish(make_cloud(pts, m.header.stamp))
+
+
+def on_sonar(m):
+    pts = cloud_to_body(m)
+    if pts is None:
+        return
+    with lock:
+        if not S["sonar_live"]:
+            rospy.loginfo("cbf_adapter: sonar clouds arriving (%s)" % a.sonar_cloud)
+        S["sonar_t"], S["sonar_live"] = now(), True
+    pub_sonar.publish(make_cloud(pts, m.header.stamp))
 
 
 rospy.Subscriber("/mavros/local_position/velocity_body", TwistStamped, on_vel, queue_size=10)
 rospy.Subscriber("/cbf/cmd_vel_nominal", PositionTarget, on_cmd, queue_size=10)
 rospy.Subscriber("/cbf/cmd_acc_safe", Twist, on_safe, queue_size=10)
 rospy.Subscriber(a.cloud, PointCloud2, on_cloud, queue_size=2, buff_size=2 ** 24)
+if a.sonar_cloud:
+    rospy.Subscriber(a.sonar_cloud, PointCloud2, on_sonar, queue_size=2, buff_size=2 ** 24)
 rospy.Timer(rospy.Duration(0.05), watchdog)
-rospy.loginfo("cbf_adapter up: tau %.2f s, cloud %s, %s" % (a.tau, a.cloud, "DRY RUN (preview only)" if a.dry_run else "LIVE -> MAVROS"))
+rospy.loginfo("cbf_adapter up: tau %.2f s, cloud %s, sonar %s, z %s, %s" % (a.tau, a.cloud, a.sonar_cloud or "off", a.z_mode,
+                                                                       "DRY RUN (preview only)" if a.dry_run else "LIVE -> MAVROS"))
 rospy.spin()

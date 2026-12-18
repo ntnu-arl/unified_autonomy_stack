@@ -1,0 +1,13 @@
+# ros1_bridge parameter_bridge topics for the galene CBF (run_live_planner_galene.sh CBF=1 loads this into the ROS 1 master before the
+# ros2_launch_ros1_bridge service starts; docker-compose.galene.yml). Galene side: scripts/galene/cbf_adapter.py.
+# ROS 1 -> ROS 2: nominal acceleration, velocity, obstacle clouds (stereo, and sonar with CBF_SONAR=1; both already in cbf_body).
+# ROS 2 -> ROS 1: the safe acceleration, plus the selector output and CBF viz (recorded in out.bag).
+topics:
+  - {topic: /cbf/cmd_acc_nominal, type: geometry_msgs/msg/Twist, queue_size: 10}
+  - {topic: /cbf/odom, type: nav_msgs/msg/Odometry, queue_size: 10}
+  - {topic: /cbf/obstacles_in, type: sensor_msgs/msg/PointCloud2, queue_size: 2}
+  - {topic: /cbf/obstacles_sonar, type: sensor_msgs/msg/PointCloud2, queue_size: 2}
+  - {topic: /cbf/cmd_acc_safe, type: geometry_msgs/msg/Twist, queue_size: 10}
+  - {topic: /cbf_pc_selector/output_pc, type: sensor_msgs/msg/PointCloud2, queue_size: 2}
+  - {topic: /composite_cbf/input_viz, type: geometry_msgs/msg/TwistStamped, queue_size: 10}
+  - {topic: /composite_cbf/output_viz, type: geometry_msgs/msg/TwistStamped, queue_size: 10}

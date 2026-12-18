@@ -1,0 +1,21 @@
+# composite_cbf on galene (BlueROV2 Heavy). Quadrotor defaults (composite_cbf config/magpie.yaml) except the margin and the acceleration
+# limits. cbf_adapter.py turns the safe acceleration into a velocity setpoint v_meas + tau * a_safe, so max_acc_* * tau bounds how far the
+# filter can move the commanded velocity away from the measured one. Untuned first values (2026-12-18).
+composite_cbf:
+  ros__parameters:
+    epsilon: 0.6          # m, avoidance radius around the IMU: half of galene's 0.77 m length + ~0.2 m
+    gain: 3.0
+    power: 0.8
+    sigma: 0.3
+    kappa: 80.0
+    gamma: 40.0
+    alpha: 4.0
+    lp_gain_in: 0.5
+    lp_gain_out: 0.5
+    max_acc_xy: 0.5       # m/s^2 (quadrotor 3.0): with tau 1 s at most 0.5 m/s of velocity correction
+    max_acc_z: 0.3
+    output_frame_viz: cbf_body
+    ctrl_freq: 50.0
+    obs_to: 1.0           # s: selector output older than this = no obstacles
+    cmd_to: 1.0
+    rho: 0.2

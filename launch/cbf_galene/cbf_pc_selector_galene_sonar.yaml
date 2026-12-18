@@ -1,0 +1,36 @@
+# cbf_pc_selector on galene, stereo + sonar (CBF=1 CBF_SONAR=1). Same stereo sensor as cbf_pc_selector_galene.yaml, plus the Water Linked
+# Sonar 3D-15 (surface-filtered cloud /sonar/points_nosurface, re-expressed in cbf_body by cbf_adapter.py --sonar-cloud). The selector
+# concatenates the latest binned points of both sensors; when the sonar dies the adapter sends one empty sonar cloud, which removes it.
+# Untuned first values (2026-12-18).
+cbf_pc_selector:
+  ros__parameters:
+    frame_body: cbf_body
+    sensors:
+      0:  # front stereo
+        topic: /cbf/obstacles_in
+        frame: cbf_body
+        is_pointcloud: true
+        is_polar: true         # REQUIRED for point clouds: otherwise the selector projects with (unset) pinhole intrinsics -> NaN points
+        bins_w: 16
+        bins_h: 10
+        percentile: 20
+        min_per_bin: 20
+        min_range: 0.3
+        max_range: 4.0
+        azimuth_range: [-50.0, 50.0]
+        elevation_range: [-40.0, 40.0]
+        nb_pts: 30000
+      1:  # Sonar 3D-15, low-frequency mode 90 x 40 deg, 0.3 m ahead of the IMU
+        topic: /cbf/obstacles_sonar
+        frame: cbf_body
+        is_pointcloud: true
+        is_polar: true         # REQUIRED for point clouds: otherwise the selector projects with (unset) pinhole intrinsics -> NaN points
+        bins_w: 12             # ~8 x 8 deg bins: coarser than the stereo (fewer, noisier points)
+        bins_h: 5
+        percentile: 20
+        min_per_bin: 3         # speckle: a bin needs a few echoes; raise if single-echo ghosts trigger the filter
+        min_range: 0.6         # as the planner (run_live_planner_galene.sh sonar_r_min): drops thrusters/tether clutter
+        max_range: 5.0
+        azimuth_range: [-50.0, 50.0]
+        elevation_range: [-25.0, 25.0]
+        nb_pts: 30000
