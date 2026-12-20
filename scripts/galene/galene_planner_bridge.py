@@ -35,6 +35,10 @@ body velocity, goal in local; output body velocity + yaw rate. Depth (vz) stays 
 goal it switches to position hold (the pid controller on the goal, yaw frozen at the arrival heading: the policy tends to spin at the goal), holds
 --hold-time s, then replans. Policy GRU / previous action / smoothing reset at every new goal. No extra speed cap by default (the policy's own
 0.8 m/s, 69 deg/s; sim, closed loop: capping to 0.3 m/s or 15 deg/s raised collisions); --rl-max-speed / --rl-max-yaw-rate add one.
+Goal heading (2026-12-18): policies trained with a goal heading (heading_obs target_yaw: step 10+; the 17-value UAS state, state_obs uas:
+step 12, 13m) also get the yaw to arrive at (--rl-goal-yaw: travel = the bearing from the robot to the goal when the goal is set, default;
+keep = the robot's heading then; with --goals a third value 'f,l,yaw_deg' sets it, relative to the start heading). The state comes from
+rl_nav_policy.RlNavPolicy.state (any layout); with a goal heading the hold at the goal keeps that heading instead of freezing the yaw.
 Depth image older than --depth-timeout: zero command until a fresh one. <out>/rl_depth.npz: the depth images the policy saw (4 Hz).
 Image options (pool13 replay, results/fixes/06_rl_floor_band_reverted/): --band-down/--band-up turn floor/surface points into free space;
 --unknown-free none|above|all decides what pixels without stereo information mean (large unknown areas made the policy reverse).
@@ -112,12 +116,17 @@ ap.add_argument("--policy", default="", help="rl: model name in uw_rl_nav deploy
 ap.add_argument("--goal-hold", type=float, default=0.5,
                 help="rl: m from the goal: switch to position hold (yaw frozen). 0.5 since 2026-12-04 (was 0.3; = the step 8 training radius)")
 ap.add_argument("--goals", default="",
-                help="fixed goals instead of the planner (2026-11-18): 'f1,l1;f2,l2;...' in m forward / left of the robot's pose and "
+                help="fixed goals instead of the planner (2026-11-18): 'f1,l1[,yaw1];f2,l2;...' in m forward / left of the robot's pose and "
                      "heading when GUIDED engages; flown in order with --controller (rl: policy to each goal, then --hold-time; "
                      "pid: P control to each goal within --reach), then position hold until Ctrl-C/--limit")
 ap.add_argument("--hold-time", type=float, default=2.0, help="rl: s of position hold at the goal before the next planner call")
 ap.add_argument("--rl-max-speed", type=float, default=0.0, help="rl: m/s extra cap on horizontal speed and |vz| (0 = the policy's own limit)")
 ap.add_argument("--rl-max-yaw-rate", type=float, default=0.0, help="rl: deg/s extra cap on the yaw rate (0 = the policy's own limit)")
+ap.add_argument("--rl-near", type=float, default=0.0,
+                help="rl: m; when the nearest stereo point in the policy's depth image is closer, cap the yaw rate to --rl-near-yaw-rate "
+                     "and the horizontal speed to --rl-near-speed (turning in place next to a wall swings nose / tail into it). 0 = off")
+ap.add_argument("--rl-near-yaw-rate", type=float, default=15.0, help="rl: deg/s yaw-rate cap within --rl-near")
+ap.add_argument("--rl-near-speed", type=float, default=0.25, help="rl: m/s horizontal-speed cap within --rl-near")
 ap.add_argument("--rl-follow-path", type=float, default=0.0,
                 help="rl: m lookahead: the policy's goal is a point this far ahead along the planner path (projected from the robot, only moves forward), "
                      "the path's end once within reach; position hold at the END as before. 0 = off: goal = the path's last pose. "
@@ -139,6 +148,9 @@ ap.add_argument("--rl-follow-handover", type=float, default=0.0,
                 help="rl, with --rl-follow-path: m: once the path's end is this close (straight line), the policy's goal is the path's end "
                      "(e.g. 3.0 = the policy's goal clip): it sees the real goal early enough to slow down (with only the 1.5 m lookahead it "
                      "arrived at ~0.47 m/s within 1 m and passed 4 of 7 goals, sim 2026-12-04). 0 = off")
+ap.add_argument("--rl-goal-yaw", choices=("travel", "keep"), default="travel",
+                help="rl, policies with a goal heading (step 10+): travel = bearing from the robot to the goal when it is set; keep = the "
+                     "robot's heading then (a --goals entry 'f,l,yaw_deg' overrides, yaw relative to the start heading)")
 ap.add_argument("--rl-vz", action="store_true", help="rl: use the policy's vz (default: the bridge's depth hold)")
 ap.add_argument("--rl-device", default="cpu", help="rl: torch device (cpu leaves the GPU to the depth node)")
 ap.add_argument("--robot", default="galene", help="rl: robot in uw_rl_nav deploy/robots (policy camera: intrinsics, mount, frame), or a yaml path")
@@ -211,6 +223,7 @@ if a.controller == "rl":
     POL = RLP.RlNavPolicy(a.policy, device=a.rl_device)
     PM = POL.meta
     CAMERA = RLP.Camera.from_robot(a.robot)
+    GOAL_HEADING = PM.get("heading_obs", "world") == "target_yaw" or PM.get("state_obs", "default") == "uas"
     CAM = CAMERA.block()
 
     cloud_xyz = RLP.cloud_xyz
@@ -425,6 +438,18 @@ def carrot(x, y):
         px, py = P[k]
 
 
+def set_goal_yaw(gx, gy, yaw_override=None):
+    """CMD["goal_yaw"] (local ENU yaw, rad) for policies with a goal heading: the override, else per --rl-goal-yaw."""
+    x, y, _, yaw = lp_xyz_yaw()
+    if yaw_override is not None:
+        CMD["goal_yaw"] = yaw_override
+    elif a.rl_goal_yaw == "keep" or math.hypot(gx - x, gy - y) < 1e-3:
+        CMD["goal_yaw"] = yaw
+    else:
+        CMD["goal_yaw"] = math.atan2(gy - y, gx - x)
+    return CMD["goal_yaw"]
+
+
 def rl_step(x, y, z, yaw):
     """One policy step towards CMD["goal"] (local; with --rl-follow-path the lookahead point on CMD["path"]). Returns body FLU (vx, vy, vz, wz)
     and a log dict; switches to hold near the goal (the path's END)."""
@@ -434,6 +459,8 @@ def rl_step(x, y, z, yaw):
         i = CMD["seg_i"]
         if i < len(segs) - 1 and math.hypot(segs[i][0] - x, segs[i][1] - y) < a.rl_seg_switch:
             CMD["seg_i"] = i = i + 1
+            if i == len(segs) - 1 and CMD.get("final_yaw") is not None:
+                CMD["goal_yaw"] = CMD["final_yaw"]
             L(event="rl_segment", i=i, of=len(segs), wp=[round(q, 3) for q in segs[i]])
         gx, gy = segs[i]
     else:
@@ -442,12 +469,12 @@ def rl_step(x, y, z, yaw):
     dmin = CMD.get("dmin", float("inf"))
     CMD["dmin"] = min(dmin, dist)
     if a.rl_passby > 0 and dmin < a.rl_passby and dist > dmin + 0.05:   # near miss: hold now (P control brings it back)
-        CMD.update(mode="goto", wp=(fx, fy), yaw=yaw)
+        CMD.update(mode="goto", wp=(fx, fy), yaw=CMD.get("goal_yaw") if GOAL_HEADING and CMD.get("goal_yaw") is not None else yaw)
         L(event="goal_passby", dist=round(dist, 3), closest=round(dmin, 3), yaw_deg=round(math.degrees(yaw), 1))
         say("passed the goal %.2f m off: position hold" % dmin)
         return None, {}
     if dist < a.goal_hold:                                   # position hold at the goal, yaw frozen (no spinning)
-        CMD.update(mode="goto", wp=(fx, fy), yaw=yaw)
+        CMD.update(mode="goto", wp=(fx, fy), yaw=CMD.get("goal_yaw") if GOAL_HEADING and CMD.get("goal_yaw") is not None else yaw)
         L(event="goal_hold", dist=round(dist, 3), yaw_deg=round(math.degrees(yaw), 1))
         say("goal within %.2f m: position hold" % dist)
         return None, {}
@@ -460,14 +487,19 @@ def rl_step(x, y, z, yaw):
     q, v = S["lp"].pose.orientation, S["vel"]
     vel = (v.twist.linear.x, v.twist.linear.y, v.twist.linear.z) if v else (0.0, 0.0, 0.0)
     om = (v.twist.angular.x, v.twist.angular.y, v.twist.angular.z) if v else (0.0, 0.0, 0.0)
-    st = RLP.state_obs((x, y, z), (q.x, q.y, q.z, q.w), (gx, gy, START["z0"]), vel, om, PM["max_goal_clip"], ros=True,
-                        heading=PM.get("heading_obs", "world"))
+    st = POL.state((x, y, z), (q.x, q.y, q.z, q.w), (gx, gy, START["z0"]), vel, om, goal_yaw=CMD.get("goal_yaw"), ros=True)
     act = POL.act(POL.build_obs(img, st, CAM))
     vx, vy, vz, wz = RLP.frd_to_flu_cmd(POL.setpoint(act))
     sp = (vx, vy, vz, wz)
     if a.rl_max_speed > 0 or a.rl_max_yaw_rate > 0:
         vx, vy, vz, wz = RLP.limit_speed(vx, vy, vz, wz, a.rl_max_speed if a.rl_max_speed > 0 else 1e9,
                                          math.radians(a.rl_max_yaw_rate) if a.rl_max_yaw_rate > 0 else 1e9)
+    near = None
+    if a.rl_near > 0:                                        # obstacle close in the policy's image: slow turns and speed
+        valid = img[img >= 0]
+        near = float(valid.min()) * PM["max_depth"] if valid.size else float("inf")
+        if near < a.rl_near:
+            vx, vy, vz, wz = RLP.limit_speed(vx, vy, vz, wz, a.rl_near_speed, math.radians(a.rl_near_yaw_rate))
     if len(RL["img_t"]) == 0 or stamp != RL["img_t"][-1]:   # keep each depth image once (what the policy saw)
         RL["imgs"].append(img)
         RL["img_t"].append(stamp)
@@ -476,7 +508,8 @@ def rl_step(x, y, z, yaw):
         publish_rl_markers(gx, gy, sp)
     return (vx, vy, vz, wz), dict(act=[round(float(q_), 3) for q_ in act], sp_flu=[round(q_, 3) for q_ in sp], dist=round(dist, 2),
                                   **({"carrot": [round(gx, 3), round(gy, 3)]} if (CMD.get("path") or segs) else {}),
-                                  depth_age=round(age, 2), unknown=round(float((img < 0).mean()), 2), step_ms=round((time.time() - t0) * 1e3, 1))
+                                  depth_age=round(age, 2), unknown=round(float((img < 0).mean()), 2),
+                                  **({"near": round(near, 2)} if near is not None else {}), step_ms=round((time.time() - t0) * 1e3, 1))
 
 
 def control_loop():
@@ -702,8 +735,11 @@ def fly_rl(cyc, path):
         CMD.update(path=pl, prog=(0, 0.0), handed_over=False)
         L(event="rl_path", cycle=cyc, lookahead=a.rl_follow_path, path_local=[[round(u, 3), round(v, 3)] for u, v in pl])
     CMD["dmin"] = float("inf")
+    CMD["final_yaw"] = set_goal_yaw(gx, gy)
+    if CMD.get("segs"):                                  # intermediate waypoints: arrive along the way, the final heading at the end
+        CMD["goal_yaw"] = set_goal_yaw(*CMD["segs"][0]) if len(CMD["segs"]) > 1 else CMD["final_yaw"]
     CMD.update(mode="rl", goal=(gx, gy), wp=None, yaw=None)
-    L(event="rl_goal", cycle=cyc, goal_local=[round(gx, 3), round(gy, 3)], goal_start=[round(q, 3) for q in to_start(gx, gy)],
+    L(event="rl_goal", goal_yaw_deg=round(math.degrees(CMD["final_yaw"]), 1), cycle=cyc, goal_local=[round(gx, 3), round(gy, 3)], goal_start=[round(q, 3) for q in to_start(gx, gy)],
       goal_planner=[round(px, 3), round(py, 3)], dist=round(d, 2), path_len=round(plen, 2), timeout=round(tmo, 1))
     say("cycle %d: rl goal %.2f m away (path %.2f m)" % (cyc, d, plen))
     res = wait_leg(lambda: CMD["mode"] != "rl", tmo)
@@ -855,9 +891,11 @@ def from_start(u, v):
 
 def fly_goals(goals):
     """--goals: fly the fixed goals in order (no planner), then hold."""
-    for i, (u, v) in enumerate(goals):
+    for i, g in enumerate(goals):
         if STOP["why"]:
             return
+        u, v = g[0], g[1]
+        gyaw = wrap(START["yaw0"] + math.radians(g[2])) if len(g) > 2 else None
         gx, gy = from_start(u, v)
         x, y, _, _ = lp_xyz_yaw()
         d = math.hypot(gx - x, gy - y)
@@ -873,6 +911,9 @@ def fly_goals(goals):
         if a.controller == "rl":
             POL.new_goal()
             CMD["dmin"] = float("inf")
+            CMD["segs"] = None
+            gy_ = set_goal_yaw(gx, gy, gyaw)
+            L(event="goal_yaw", index=i, goal_yaw_deg=round(math.degrees(gy_), 1), used=GOAL_HEADING)
             CMD.update(mode="rl", goal=(gx, gy), wp=None, yaw=None)
             ok = sleep_until(lambda: CMD["mode"] != "rl", tmo)
         else:
@@ -881,7 +922,8 @@ def fly_goals(goals):
         x, y, _, _ = lp_xyz_yaw()
         L(event="reached" if ok else "goal_timeout", index=i, err=round(math.hypot(gx - x, gy - y), 3))
         say("goal %d: %s (%.2f m off)" % (i + 1, "reached" if ok else "NOT reached in %.0f s" % tmo, math.hypot(gx - x, gy - y)))
-        CMD.update(mode="goto", wp=(gx, gy), yaw=lp_xyz_yaw()[3], goal=None)   # hold here before the next goal
+        hold_yaw = CMD.get("goal_yaw") if a.controller == "rl" and GOAL_HEADING and CMD.get("goal_yaw") is not None else lp_xyz_yaw()[3]
+        CMD.update(mode="goto", wp=(gx, gy), yaw=hold_yaw, goal=None)   # hold here before the next goal
         sleep_until(lambda: False, a.hold_time)
     say("all goals done: holding position (Ctrl-C or pilot takeover to end)")
     sleep_until(lambda: False, a.limit)
