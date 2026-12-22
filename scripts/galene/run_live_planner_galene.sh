@@ -37,6 +37,9 @@
 #      OFF until the bridge's --sonar-on), sonar_surface_filter.py (the CBF only sees /sonar/points_nosurface, never the raw cloud) and the
 #      mimosa_body -> sonar_planner TF; cbf_adapter.py --sonar-cloud; selector config cbf_pc_selector_galene_sonar.yaml. If the sonar
 #      cloud stops for CBF_SONAR_TIMEOUT s (default 1.0) the adapter clears the sonar from the CBF (stereo only) until it comes back.
+#      SONAR_FLIP (1 = default, 2026-12-22): start sonar_flip.py, which negates z of the driver cloud (the driver's elevation sign is
+#      inverted, extras estimation/experiments/2026-12-21_stereo_sonar_depth_quality.md); every sonar consumer (surface filter, free space,
+#      planner, MIMOSA, CBF) then reads /sonar/points_flipped. 0 = the raw driver cloud as before.
 # Outputs: ~/galene_ws/uas/runs/<run_name>/ (logs, out.bag); planner input cloud + poses in ~/ssd/rosbags/<run_name>_map_*.bag. Only processes started by this script are stopped (tagged LIVE_PLANNER_RUN);
 # robot.launch / MAVROS are never touched.
 . "$(dirname "$0")/galene_common.sh" 2>/dev/null || . "$(dirname "$0")/../galene/galene_common.sh" || exit 1
@@ -50,6 +53,8 @@ PLANNER_ARGS=${PLANNER_ARGS:-"gbplanner_config_file:=$GB/gbplanner_config_galene
 # MAP_SOURCE=sonar: the planner's map from the Sonar 3D-15 only (entry 38). The stereo depth node still runs (recorded for comparison) but its
 # cloud is not used (cloud_in to an unused topic). Needs the sonar driver started with frame_id:=sonar_planner and its acoustics on.
 MAP_SOURCE=${MAP_SOURCE:-stereo}
+SONAR_FLIP=${SONAR_FLIP:-1}; SONAR_RAW=/sonar3d_driver/range_image/points   # SONAR_RAW: the cloud every sonar consumer reads
+[ "$SONAR_FLIP" = "1" ] && SONAR_RAW=/sonar/points_flipped
 if [ "$MAP_SOURCE" = "sonar" ]; then
   PLANNER_ARGS="gbplanner_config_file:=$GB/gbplanner_config_galene_sonar.yaml voxblox_config_file:=$GB/voxblox_config_sonar.yaml cloud_in:=/stereo/points2_unused use_sonar:=true sonar_frame:=sonar_planner sonar_tf_mode:=own sonar_r_min:=0.6 sonar_r_max:=5.0 $PLANNER_ARGS_EXTRA"   # r_min 0.6: drops near clutter (thrusters, tether); 0.6 and 1.0 equally good offline (fastG/fastF), entry 38
   # SONAR_Z="zmin zmax" (map frame) turns on the sonar height filter. Off by default: in pool6 (2026-11-16) it removed ~75-80 % of the echoes
@@ -61,8 +66,9 @@ if [ "$MAP_SOURCE" = "sonar" ]; then
   SONAR_DRIVER=${SONAR_DRIVER:-1}; SONAR_FREESPACE=${SONAR_FREESPACE:-1}; SONAR_CLIP=${SONAR_CLIP:-6}; SONAR_CLIP_MARGIN=${SONAR_CLIP_MARGIN:-0.5}
   # Water-surface filter (2026-11-30): the fan's top beams hit the surface ~depth/sin(20 deg) ahead and Voxblox mapped it as a ceiling/wall
   # (pool24); replay: surface share of the planner input 21 % -> 0.1 %. Same filter as MIMOSA's sonar manager (entry 49).
-  SONAR_SURFACE=${SONAR_SURFACE:-1}; SONAR_IN=/sonar3d_driver/range_image/points
-  if [ "$SONAR_SURFACE" = "1" ]; then SONAR_IN=/sonar/points_nosurface; PLANNER_ARGS="$PLANNER_ARGS sonar_cloud:=$SONAR_IN"; fi
+  SONAR_SURFACE=${SONAR_SURFACE:-1}; SONAR_IN=$SONAR_RAW
+  [ "$SONAR_SURFACE" = "1" ] && SONAR_IN=/sonar/points_nosurface
+  PLANNER_ARGS="$PLANNER_ARGS sonar_cloud:=$SONAR_IN"
   if [ "$SONAR_FREESPACE" = "1" ]; then
     PLANNER_ARGS="$PLANNER_ARGS freespace_in:=/sonar/freespace"
     REC_EXTRA="$REC_EXTRA /sonar/freespace"
@@ -141,6 +147,11 @@ if { [ "$MAP_SOURCE" = "sonar" ] || [ "$MIMOSA_SONAR" = "1" ] || [ "$CBF_SONAR" 
     log "sonar driver: no set_acoustics_enabled service within 20 s (see sonar_driver.log)"; SILENT=1
   fi
 fi
+# --- sonar elevation flip (SONAR_FLIP=1): before MIMOSA, the surface filter, free space, planner and CBF, in every mode that uses the sonar ---
+if { [ "$MAP_SOURCE" = "sonar" ] || [ "$MIMOSA_SONAR" = "1" ] || [ "$CBF_SONAR" = "1" ]; } && [ "$SONAR_FLIP" = "1" ]; then
+  ( eval "$ROBOT_ENV"; exec python3 "$UAS/sonar_flip.py" __name:=sonar_flip _output:="$SONAR_RAW" ) > "$RUN/sonar_flip.log" 2>&1 &
+  log "sonar_flip started (/sonar3d_driver/range_image/points -> $SONAR_RAW, z negated)"
+fi
 INPUTS="/cam_front_left/cam_front_left /cam_front_right/cam_front_right /vectornav_driver_node/imu/data /mavros/imu/static_pressure /dvl_a50_driver/data"
 # sonar points are only checked with your own driver (SONAR_DRIVER=0); this script's driver has the acoustics off, so no points yet
 [ "$MAP_SOURCE" = "sonar" ] && [ "$SONAR_DRIVER" != "1" ] && INPUTS="$INPUTS /sonar3d_driver/range_image/points"
@@ -149,6 +160,7 @@ for t in $INPUTS; do
   if timeout 4 rostopic echo -n1 "$t" >/dev/null 2>&1; then log "input ok: $t"; else log "input SILENT: $t"; SILENT=1; fi
 done
 if [ -n "$SILENT" ]; then read -r -p "some inputs are silent (see above). Continue anyway? [y/N] " ans; [ "$ans" = "y" ] || exit 1; fi
+{ [ "$MAP_SOURCE" = "sonar" ] || [ "$MIMOSA_SONAR" = "1" ] || [ "$CBF_SONAR" = "1" ]; } && echo "sonar flip: $SONAR_FLIP (consumers read $SONAR_RAW)" >> "$RUN/info.txt"
 [ "$MAP_SOURCE" = "sonar" ] && echo "sonar: driver $SONAR_DRIVER, surface filter $SONAR_SURFACE, freespace $SONAR_FREESPACE, clip +-$SONAR_CLIP beams, margin $SONAR_CLIP_MARGIN m" >> "$RUN/info.txt"
 echo "side stereo: $SIDE_STEREO (free space: ${SIDE_FS:-off})" >> "$RUN/info.txt"
 if [ "$PLANNER" = 1 ]; then
@@ -170,7 +182,7 @@ if [ "$MIMOSA_SONAR" = "1" ]; then
   mkdir -p /tmp/mimosa/sonar   # the sonar manager's logs_directory must exist
   log "MIMOSA with sonar (mimosa_sonar.launch, 0.5 m point noise)"
   ( source "$UAS/env.sh"; export ROS_HOSTNAME=galene; exec roslaunch "$UAS/launch/sonar_replay/mimosa_sonar.launch" imu_topic:=/vectornav_driver_node/imu/data \
-      live_params:="$UAS/launch/sonar_replay/sonar_live_galene.yaml" extra_params:="$UAS/launch/galene_mimosa_imu.yaml" ) > "$RUN/mimosa.log" 2>&1 &
+      live_params:="$UAS/launch/sonar_replay/sonar_live_galene.yaml" extra_params:="$UAS/launch/galene_mimosa_imu.yaml" sonar_topic:="$SONAR_RAW" ) > "$RUN/mimosa.log" 2>&1 &
 else
   ( source "$UAS/env.sh"; export ROS_HOSTNAME=galene; exec roslaunch "$UAS/launch/underwater_fjord.launch" imu_topic:=/vectornav_driver_node/imu/data \
       extra_params:="$UAS/launch/galene_mimosa_imu.yaml" ) > "$RUN/mimosa.log" 2>&1 &
@@ -191,7 +203,7 @@ if [ "$PLANNER" = 1 ]; then
   ( eval "$ROBOT_ENV"; exec roslaunch "$GB/gbplanner_galene.launch" use_sim_time:=false $PLANNER_ARGS ) > "$RUN/planner.log" 2>&1 &
   if { [ "$MAP_SOURCE" = "sonar" ] && [ "$SONAR_SURFACE" = "1" ]; } || [ "$CBF_SONAR" = "1" ]; then
     SURF_ARGS=""; [ "$CBF_SONAR" = "1" ] && SURF_ARGS="_drop_unfiltered:=true"   # the CBF must never see an unfiltered scan
-    ( eval "$ROBOT_ENV"; exec python3 "$UAS/sonar_surface_filter.py" __name:=sonar_surface_filter $SURF_ARGS ) > "$RUN/sonar_surface.log" 2>&1 &
+    ( eval "$ROBOT_ENV"; exec python3 "$UAS/sonar_surface_filter.py" __name:=sonar_surface_filter _input:="$SONAR_RAW" $SURF_ARGS ) > "$RUN/sonar_surface.log" 2>&1 &
     log "sonar_surface_filter started (/sonar/points_nosurface)"
   fi
   # CBF_SONAR in the stereo map mode: nothing else publishes the sonar TF (gbplanner_galene.launch does it only with use_sonar:=true);

@@ -118,7 +118,7 @@ ap.add_argument("--goal-hold", type=float, default=0.5,
 ap.add_argument("--goals", default="",
                 help="fixed goals instead of the planner (2026-11-18): 'f1,l1[,yaw1];f2,l2;...' in m forward / left of the robot's pose and "
                      "heading when GUIDED engages; flown in order with --controller (rl: policy to each goal, then --hold-time; "
-                     "pid: P control to each goal within --reach), then position hold until Ctrl-C/--limit")
+                     "pid: P control to each goal within --reach; a goal not reached in time: hold in place, not at the goal), then position hold until Ctrl-C/--limit")
 ap.add_argument("--hold-time", type=float, default=2.0, help="rl: s of position hold at the goal before the next planner call")
 ap.add_argument("--rl-max-speed", type=float, default=0.0, help="rl: m/s extra cap on horizontal speed and |vz| (0 = the policy's own limit)")
 ap.add_argument("--rl-max-yaw-rate", type=float, default=0.0, help="rl: deg/s extra cap on the yaw rate (0 = the policy's own limit)")
@@ -890,7 +890,7 @@ def from_start(u, v):
 
 
 def fly_goals(goals):
-    """--goals: fly the fixed goals in order (no planner), then hold."""
+    """--goals: fly the fixed goals in order (no planner), then hold (at the goal if reached, in place after a timeout)."""
     for i, g in enumerate(goals):
         if STOP["why"]:
             return
@@ -922,8 +922,15 @@ def fly_goals(goals):
         x, y, _, _ = lp_xyz_yaw()
         L(event="reached" if ok else "goal_timeout", index=i, err=round(math.hypot(gx - x, gy - y), 3))
         say("goal %d: %s (%.2f m off)" % (i + 1, "reached" if ok else "NOT reached in %.0f s" % tmo, math.hypot(gx - x, gy - y)))
-        hold_yaw = CMD.get("goal_yaw") if a.controller == "rl" and GOAL_HEADING and CMD.get("goal_yaw") is not None else lp_xyz_yaw()[3]
-        CMD.update(mode="goto", wp=(gx, gy), yaw=hold_yaw, goal=None)   # hold here before the next goal
+        if ok:   # reached: position hold at the goal (with the goal heading for policies that use one)
+            hold_yaw = CMD.get("goal_yaw") if a.controller == "rl" and GOAL_HEADING and CMD.get("goal_yaw") is not None else lp_xyz_yaw()[3]
+            CMD.update(mode="goto", wp=(gx, gy), yaw=hold_yaw, goal=None)
+        else:    # timeout (2026-12-22): hold where the robot IS, keeping its heading. The goto is a straight-line P controller without
+            # obstacles: holding at a goal it could not reach would push galene into whatever stopped the policy (sim: into a box).
+            hx, hy, _, hyaw = lp_xyz_yaw()
+            CMD.update(mode="goto", wp=(hx, hy), yaw=hyaw, goal=None)
+            L(event="timeout_hold", index=i, hold_local=[round(hx, 3), round(hy, 3)], yaw_deg=round(math.degrees(hyaw), 1))
+            say("goal %d: holding in place (not at the goal)" % (i + 1))
         sleep_until(lambda: False, a.hold_time)
     say("all goals done: holding position (Ctrl-C or pilot takeover to end)")
     sleep_until(lambda: False, a.limit)
