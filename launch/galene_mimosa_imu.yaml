@@ -1,4 +1,4 @@
-# MIMOSA on galene: VectorNav VN-100 IMU noise instead of the Alphasense values of underwater_fjord_params.yaml (2026-12-05).
+# MIMOSA on galene, with and without sonar. VectorNav VN-100 IMU noise instead of the Alphasense values of underwater_fjord_params.yaml (2026-12-05).
 # Same values as launch/sonar_replay/tuning/t1_vn100_noise.yaml, used in every galene replay since entry 51: measured from still
 # starts of pool26/27/32 (gyro 4.4e-5 rad/s/sqrt(Hz), acc ~1.0e-3 m/s^2/sqrt(Hz)) x 3 for thruster vibration. The base params
 # have 5.87e-4 / 1.86e-2 (13x / 18x the measured). interpolation_max_ts_diff 3 s tolerates VectorNav gaps (pool26 had a 2.3 s hole).
@@ -9,3 +9,15 @@ imu:
   preintegration:
     acc_noise_density: 3.0e-3 # m/s^2/sqrt(Hz)
     gyro_noise_density: 1.3e-4 # rad/s/sqrt(Hz)
+
+# Tilt / height fix (2026-12-23, needs MIMOSA dev/underwater d312fea or later): gravity held along map z (map level), start priors
+# for a drifting (not still) galene, and roll/pitch held to ReAqROVIO's. Without sonar (pool64, gyro-bias fix) height 0.162 -> 0.078 m RMS.
+graph:
+  manager:
+    smoother:
+      initial_gravity_sigma: 1.0e-4 # rad (base 5.0e-2)
+      initial_velocity_sigma: 0.1 # m/s (base 1e-6)
+      initial_bias_gyro_sigma: 1.0e-3 # rad/s (base 1e-5)
+odometry:
+  manager:
+    attitude_enabled: true # defaults: 10 Hz, 0.2 deg, no Huber

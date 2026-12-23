@@ -21,9 +21,9 @@
 #      SONAR_SURFACE (1 = default, 2026-11-30: start sonar_surface_filter.py, which drops the water-surface echoes using the autopilot pressure;
 #      the planner and sonar_freespace.py then read /sonar/points_nosurface; 0 = raw driver cloud as before).
 #      MIMOSA_SONAR=1 (2026-12-05): the sonar also goes into MIMOSA (sonar::Manager, with ReAqROVIO; no DVL, no pressure factor):
-#      launch/sonar_replay/mimosa_sonar.launch + sonar_live_galene.yaml (0.5 m point noise). Starts the sonar driver in any map mode
+#      launch/sonar_replay/mimosa_sonar.launch + sonar_live_galene.yaml (0.08 m point noise, 2026-12-23; needs SONAR_FLIP=1). Starts the sonar driver in any map mode
 #      (acoustics OFF until the bridge's --sonar-on or rosservice call /sonar3d_driver/set_acoustics_enabled true, once submerged).
-#      MIMOSA always loads launch/galene_mimosa_imu.yaml (VectorNav IMU noise, 2026-12-05).
+#      MIMOSA always loads launch/galene_mimosa_imu.yaml (VectorNav IMU noise, 2026-12-05; tilt / height fix, 2026-12-23, MIMOSA d312fea+).
 #      SIDE_STEREO=1 (2026-11-20): also run RAFT-Stereo on the port and starboard Blackfly pairs (needs the 6-camera T1,
 #      launch/galene_robot_6cam.launch): clouds /stereo_ps/points2, /stereo_sb/points2 (frames cam_ps_rect, cam_sb_rect); with FREESPACE=1
 #      they also publish on /stereo/freespace. Default 0 (front pair only).
@@ -180,7 +180,8 @@ sleep "$MIMOSA_DELAY"
 rosparam get /rovio > "$RUN/rovio_params.yaml" 2>&1
 if [ "$MIMOSA_SONAR" = "1" ]; then
   mkdir -p /tmp/mimosa/sonar   # the sonar manager's logs_directory must exist
-  log "MIMOSA with sonar (mimosa_sonar.launch, 0.5 m point noise)"
+  log "MIMOSA with sonar (mimosa_sonar.launch, 0.08 m point noise)"
+  [ "$SONAR_FLIP" = "1" ] || log "WARNING: SONAR_FLIP=$SONAR_FLIP: MIMOSA's 0.08 m sonar needs the flipped cloud (unflipped it pulls the height)"
   ( source "$UAS/env.sh"; export ROS_HOSTNAME=galene; exec roslaunch "$UAS/launch/sonar_replay/mimosa_sonar.launch" imu_topic:=/vectornav_driver_node/imu/data \
       live_params:="$UAS/launch/sonar_replay/sonar_live_galene.yaml" extra_params:="$UAS/launch/galene_mimosa_imu.yaml" sonar_topic:="$SONAR_RAW" ) > "$RUN/mimosa.log" 2>&1 &
 else
