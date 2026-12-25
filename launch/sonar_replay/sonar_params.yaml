@@ -61,21 +61,13 @@ sonar:
         num_corres_points: 5
         max_corres_distance: 0.5
         plane_validity_distance: 0.15 # default 0.04-0.07 would reject walls (fan bowing ~6 % of range)
-        lidar_point_noise_std_dev: 0.2 # m per point; with the calibration below (2026-12-03); 0.08 before, 0.5 m best as a single value (entry 63)
+        lidar_point_noise_std_dev: 0.08 # m per point, galene's value (sonar_live_galene.yaml) with the flipped sonar cloud (2026-12-23)
         use_huber: true
         huber_threshold: 1.345
         reg_4_dof: true # roll/pitch from the IMU
         project_on_degneneracy: false
         degen_thresh_trans: 40
         degen_thresh_rot: 0
-        # Per-direction information from the re-associated cost curvature + point-count cap (2026-12-03, TODO C):
-        # pool32 sonar + DVL ties the 0.5 m single value, safer where geometry and point counts vary.
-        curvature_calibration: true
-        curvature_step_trans: 0.2 # m
-        curvature_step_rot_deg: 1.0 # deg
-        curvature_ratio_min: 0.0
-        curvature_ratio_max: 0.5
-        information_max_points: 500
 
 # MIMOSA pressure manager (dev/underwater, mimosa::pressure::Manager, 2026-11-25): depth from /mavros/imu/static_pressure (20 Hz,
 # 10 Pa steps = 1 mm, ~3 mm noise hovering; matches ReAqROVIO's height to ~1 cm on pool32) as a height factor. Off here; switched on

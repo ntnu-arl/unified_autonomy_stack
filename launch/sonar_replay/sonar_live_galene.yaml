@@ -7,5 +7,3 @@ sonar:
     geometric:
       scan_to_map:
         lidar_point_noise_std_dev: 0.08 # m (was 0.5)
-        curvature_calibration: false
-        information_max_points: 0
