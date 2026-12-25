@@ -1,4 +1,7 @@
 # Water-side rectification (scripts/stereo/galene_water_rectification.py): the node remaps with right_map.yml.gz; K/P = virtual pinhole.
+# 2026-12-23: right_map.yml.gz shifted by 1.9 px (rectified right image moved right, every disparity 1.9 px lower) against a constant
+# disparity bias measured with the sonar on pool65 / pool75 (stereo read ~12 % short at 3-4 m; after: within 2 cm). Made with
+# uas_underwater_integration_extras tools/stereo_eval/shift_right_map.py; if the maps are made again, apply the shift again.
 camera_matrix:
   cols: 3
   data: [466.0, 0.0, 360.0, 0.0, 466.0, 270.0, 0.0, 0.0, 1.0]
