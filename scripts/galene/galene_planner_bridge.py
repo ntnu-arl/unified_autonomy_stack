@@ -33,8 +33,8 @@ the bridge does not start if a requested call fails. --min-settle: engage no ear
 each planner path at 20 Hz: depth image from --cloud (+ --free-cloud as free space) in the front-left camera frame, state from the MAVROS pose and
 body velocity, goal in local; output body velocity + yaw rate. Depth (vz) stays the bridge's depth hold unless --rl-vz. Within --goal-hold of the
 goal it switches to position hold (the pid controller on the goal, yaw frozen at the arrival heading: the policy tends to spin at the goal), holds
---hold-time s, then replans. Policy GRU / previous action / smoothing reset at every new goal. No extra speed cap by default (the policy's own
-0.8 m/s, 69 deg/s; sim, closed loop: capping to 0.3 m/s or 15 deg/s raised collisions); --rl-max-speed / --rl-max-yaw-rate add one.
+--hold-time s, then replans. Policy GRU / previous action / smoothing reset at every new goal. No extra speed cap (the policy's own
+0.8 m/s, 69 deg/s; sim, closed loop: capping to 0.3 m/s or 15 deg/s raised collisions); --rl-max-yaw-rate adds a yaw-rate cap.
 Goal heading (2026-12-18): policies trained with a goal heading (heading_obs target_yaw: step 10+; the 17-value UAS state, state_obs uas:
 step 12, 13m) also get the yaw to arrive at (--rl-goal-yaw: travel = the bearing from the robot to the goal when the goal is set, default;
 keep = the robot's heading then; with --goals a third value 'f,l,yaw_deg' sets it, relative to the start heading). The state comes from
@@ -119,8 +119,7 @@ ap.add_argument("--goals", default="",
                 help="fixed goals instead of the planner (2026-11-18): 'f1,l1[,yaw1];f2,l2;...' in m forward / left of the robot's pose and "
                      "heading when GUIDED engages; flown in order with --controller (rl: policy to each goal, then --hold-time; "
                      "pid: P control to each goal within --reach; a goal not reached in time: hold in place, not at the goal), then position hold until Ctrl-C/--limit")
-ap.add_argument("--hold-time", type=float, default=2.0, help="rl: s of position hold at the goal before the next planner call")
-ap.add_argument("--rl-max-speed", type=float, default=0.0, help="rl: m/s extra cap on horizontal speed and |vz| (0 = the policy's own limit)")
+ap.add_argument("--hold-time", type=float, default=2.5, help="rl: s of position hold at the goal before the next planner call")
 ap.add_argument("--rl-max-yaw-rate", type=float, default=0.0, help="rl: deg/s extra cap on the yaw rate (0 = the policy's own limit)")
 ap.add_argument("--rl-near", type=float, default=0.0,
                 help="rl: m; when the nearest stereo point in the policy's depth image is closer, cap the yaw rate to --rl-near-yaw-rate "
@@ -491,8 +490,8 @@ def rl_step(x, y, z, yaw):
     act = POL.act(POL.build_obs(img, st, CAM))
     vx, vy, vz, wz = RLP.frd_to_flu_cmd(POL.setpoint(act))
     sp = (vx, vy, vz, wz)
-    if a.rl_max_speed > 0 or a.rl_max_yaw_rate > 0:
-        vx, vy, vz, wz = RLP.limit_speed(vx, vy, vz, wz, a.rl_max_speed if a.rl_max_speed > 0 else 1e9,
+    if a.rl_max_yaw_rate > 0:
+        vx, vy, vz, wz = RLP.limit_speed(vx, vy, vz, wz, 1e9,
                                          math.radians(a.rl_max_yaw_rate) if a.rl_max_yaw_rate > 0 else 1e9)
     near = None
     if a.rl_near > 0:                                        # obstacle close in the policy's image: slow turns and speed
@@ -820,8 +819,8 @@ if S["state"] is None or S["lp"] is None or S["po"] is None:
 L(event="start", args=vars(a), mode=S["state"].mode, armed=S["state"].armed)
 if a.controller == "rl":
     L(event="rl_policy", meta=PM, camera_block=[round(float(c), 4) for c in CAM])
-    say("rl policy %s (%s), device %s; extra caps: speed %s, yaw rate %s; vz from %s; height band -%s/+%s m; unknown pixels: %s"
-        % (PM["run"], PM["ckpt"], a.rl_device, a.rl_max_speed or "none", a.rl_max_yaw_rate or "none", "policy" if a.rl_vz else "depth hold",
+    say("rl policy %s (%s), device %s; extra cap: yaw rate %s; vz from %s; height band -%s/+%s m; unknown pixels: %s"
+        % (PM["run"], PM["ckpt"], a.rl_device, a.rl_max_yaw_rate or "none", "policy" if a.rl_vz else "depth hold",
            a.band_down or "off", a.band_up or "off", a.unknown_free))
     t0 = time.time()
     while RL["img"] is None and time.time() - t0 < 10 and not STOP["why"]:
