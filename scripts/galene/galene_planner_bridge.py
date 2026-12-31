@@ -130,6 +130,10 @@ ap.add_argument("--rl-follow-path", type=float, default=0.0,
                 help="rl: m lookahead: the policy's goal is a point this far ahead along the planner path (projected from the robot, only moves forward), "
                      "the path's end once within reach; position hold at the END as before. 0 = off: goal = the path's last pose. "
                      "Policy memory is kept while the point moves (new_goal only per path).")
+ap.add_argument("--rl-follow-window", type=float, default=0.0,
+                help="rl, with --rl-follow-path: m of path ahead of the current progress searched for the robot's projection (0 = "
+                     "the lookahead + 0.5 m). Never the whole rest of the path: on an out-and-back path the return part passes close to "
+                     "the outbound part, and the nearest point of it made the progress jump there and skip the far end")
 ap.add_argument("--rl-passby", type=float, default=0.0,
                 help="rl: m: also switch to position hold (as at --goal-hold) once the robot was within this of the goal and the distance grows "
                      "again by > 5 cm: a near miss is held and pulled back by the P controller instead of the policy circling back (sim "
@@ -402,24 +406,32 @@ def publish_rl_markers(gx, gy, sp):
 
 def carrot(x, y):
     """--rl-follow-path: project (x, y) on CMD["path"] (local polyline) from the last progress on, return the point a.rl_follow_path further
-    along it (the end if the path is shorter). Progress (segment index + fraction) only moves forward."""
+    along it (the end if the path is shorter). Progress (segment index + fraction) only moves forward, and only within
+    --rl-follow-window m of path ahead of it (not the nearest point of the whole rest: an out-and-back path would skip its far end)."""
     P, (k0, f0) = CMD["path"], CMD["prog"]
     if a.rl_follow_handover > 0 and math.hypot(P[-1][0] - x, P[-1][1] - y) < a.rl_follow_handover:
         if not CMD.get("handed_over"):
             CMD["handed_over"] = True
             L(event="rl_handover", dist=round(math.hypot(P[-1][0] - x, P[-1][1] - y), 2))
         return P[-1]
+    win = a.rl_follow_window if a.rl_follow_window > 0 else a.rl_follow_path + 0.5
     best = (float("inf"), k0, f0)
+    s0 = 0.0                                              # path length from the progress point to the start of segment k
     for k in range(k0, len(P) - 1):
         (ax, ay), (bx, by) = P[k], P[k + 1]
         dx, dy = bx - ax, by - ay
         L2 = dx * dx + dy * dy
+        sl = math.sqrt(L2)
         f = 0.0 if L2 < 1e-9 else max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / L2))
-        if k == k0:
-            f = max(f, f0)
+        lo = f0 if k == k0 else 0.0                       # not behind the progress
+        hi = 1.0 if sl < 1e-9 else min(1.0, lo + (win - s0) / sl) if k == k0 else min(1.0, (win - s0) / sl)
+        f = min(max(f, lo), hi)
         d = math.hypot(ax + f * dx - x, ay + f * dy - y)
         if d < best[0]:
             best = (d, k, f)
+        s0 += sl * (1.0 - f0) if k == k0 else sl
+        if s0 >= win:
+            break
     _, k, f = best
     CMD["prog"] = (k, f)
     rem = a.rl_follow_path
